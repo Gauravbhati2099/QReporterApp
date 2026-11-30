@@ -342,15 +342,27 @@ function getComparisonSortValue(entry, key) {
   return entry.label
 }
 
-function UsageTrendChart({ title, subtitle, series, formatValue }) {
+function UsageTrendChart({ title, subtitle, series, formatValue, currencyScale = false }) {
   const width = 760
   const height = 300
-  const inset = { top: 18, right: 18, bottom: 34, left: 54 }
+  // Currency ticks can be much wider than count/percentage labels. Reserve
+  // enough SVG space so the leading digits and currency symbol aren't clipped.
+  const inset = { top: 18, right: 18, bottom: 34, left: currencyScale ? 112 : 54 }
   const plotWidth = width - inset.left - inset.right
   const plotHeight = height - inset.top - inset.bottom
   const visibleSeries = series.filter((item) => item.visible !== false)
   const pointCount = Math.max(0, ...visibleSeries.map((item) => item.points.length))
   const maximum = Math.max(0, ...visibleSeries.flatMap((item) => item.points.map((point) => Number.isFinite(point.value) ? point.value : 0)))
+  // Keep currency ticks in a single unit. formatMoney chooses lakh/crore for
+  // each value separately, which can make a rising axis appear to go backwards.
+  const currencyAxisUnit = maximum >= 10_000_000 ? 10_000_000 : maximum >= 100_000 ? 100_000 : 1
+  const axisFormatter = currencyScale
+    ? (value) => {
+        if (currencyAxisUnit === 10_000_000) return `₹${(value / currencyAxisUnit).toFixed(2)} Cr`
+        if (currencyAxisUnit === 100_000) return `₹${(value / currencyAxisUnit).toFixed(2)} L`
+        return formatValue(value)
+      }
+    : formatValue
   const maximumAxisLabels = Math.max(2, Math.floor(plotWidth / 92))
   const axisLabelCount = Math.min(pointCount, maximumAxisLabels)
   const labelIndexes = axisLabelCount === 0
@@ -370,7 +382,7 @@ function UsageTrendChart({ title, subtitle, series, formatValue }) {
             {Array.from({ length: 5 }, (_, index) => {
               const y = inset.top + plotHeight * index / 4
               const value = maximum * (4 - index) / 4
-              return <g key={index}><line className="trend-grid-line" x1={inset.left} x2={width - inset.right} y1={y} y2={y} /><text className="trend-axis-label" textAnchor="end" x={inset.left - 8} y={y + 4}>{formatValue(value)}</text></g>
+              return <g key={index}><line className="trend-grid-line" x1={inset.left} x2={width - inset.right} y1={y} y2={y} /><text className="trend-axis-label" textAnchor="end" x={inset.left - 8} y={y + 4}>{axisFormatter(value)}</text></g>
             })}
             {visibleSeries.map((item) => {
               const validPoints = item.points.flatMap((point, index) => Number.isFinite(point.value) ? [{
@@ -2081,6 +2093,7 @@ function AppShell() {
                         : 'Compare Config and Manual quotation counts in each time bracket'}
                     />
                     <UsageTrendChart
+                      currencyScale={trendMetricMode !== 'percent'}
                       formatValue={trendMetricMode === 'percent' ? (value) => `${value.toFixed(0)}%` : (value) => formatMoney(value, 'INR')}
                       series={trendValueSeries}
                       title={trendMetricMode === 'percent' ? 'Config vs Manual value share' : 'Converted quotation value'}
