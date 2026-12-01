@@ -65,7 +65,14 @@ export function exportReportsToHtml({ title, subtitle, sections, fileName, dashb
     const quotationCharts = dashboard.quotationCharts
     const chartEntries = procurementChart?.entries ?? []
     const maxBar = Math.max(...chartEntries.map((entry) => Math.abs(entry.value)), 0)
-    const barRows = chartEntries.map((entry, index) => `<div class="bar-entry"><div class="bar-meta"><span class="bar-label"><i class="tone" style="background-color:${getChartColor(index)}"></i>${esc(entry.label)}</span><span class="bar-number">${esc(entry.formatted)}</span></div><div class="bar-track"><span class="bar-fill" style="width:${maxBar ? Math.max(2, Math.abs(entry.value) / maxBar * 100) : 0}%;background-color:${getChartColor(index)}"></span></div></div>`).join('')
+    const barRows = chartEntries.map((entry, index) => {
+      const sameSeries = procurementChart?.metricKind === 'currency'
+        ? chartEntries.filter((item) => item.currency === entry.currency)
+        : chartEntries
+      const total = sameSeries.reduce((sum, item) => sum + Math.abs(item.value), 0)
+      const share = total ? Math.abs(entry.value) / total * 100 : 0
+      return `<div class="bar-entry"><div class="bar-meta"><span class="bar-label"><i class="tone" style="background-color:${getChartColor(index)}"></i>${esc(entry.label)}</span><span class="bar-number">${esc(entry.formatted)} <small>${share.toFixed(1)}%</small></span></div><div class="bar-track"><span class="bar-fill" style="width:${maxBar ? Math.max(2, Math.abs(entry.value) / maxBar * 100) : 0}%;background-color:${getChartColor(index)}"></span></div></div>`
+    }).join('')
     const currencies = procurementChart?.metricKind === 'currency'
       ? [...new Set(chartEntries.map((entry) => entry.currency))]
       : ['']

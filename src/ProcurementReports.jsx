@@ -600,6 +600,7 @@ function ProcurementBarChart({ title, subtitle, entries, metric }) {
       </div>
       {series.map(([currency, currencyEntries]) => {
         const maximum = Math.max(...currencyEntries.map((entry) => Math.abs(entry.value)), 0)
+        const total = currencyEntries.reduce((sum, entry) => sum + Math.abs(entry.value), 0)
         return (
           <div className="procurement-chart-series" key={currency || 'all'}>
             {currency && <h3>{currency}</h3>}
@@ -611,7 +612,10 @@ function ProcurementBarChart({ title, subtitle, entries, metric }) {
                       <i className="legend-dot" style={{ backgroundColor: getChartColor(index) }} />
                       {entry.label}
                     </span>
-                    <span className="bar-number">{formatMetric(entry.value, metric, currency)}</span>
+                    <span className="bar-number">
+                      {formatMetric(entry.value, metric, currency)}
+                      <small>{(total ? Math.abs(entry.value) / total * 100 : 0).toFixed(1)}%</small>
+                    </span>
                   </div>
                   <div className="bar-track" role="img" aria-label={`${entry.label}: ${formatMetric(entry.value, metric, currency)}`}>
                     <span className="bar-fill" style={{ width: `${maximum ? Math.max(2, Math.abs(entry.value) / maximum * 100) : 0}%`, backgroundColor: getChartColor(index) }} />
