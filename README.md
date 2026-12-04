@@ -237,6 +237,18 @@ After a workbook is loaded, the Reports page presents quotation analysis cards o
 
 Each procurement report uses import-time summary tables at the appropriate PO-item, GRN-item, MIRO-document, or exception/event level. Its filters, KPIs, chart groupings, summary table, business checks, presentation mode, print layout, and CSV export are scoped to that report. Money is kept in source currencies; currency charts and KPI totals are separated by currency rather than compared or added together. TAT uses elapsed calendar days for PR-to-PO, PO-to-vendor-finalization, PO-to-GRN/MRN, GRN/MRN-to-MIRO-posting, and MIRO-posting-to-clearing. Each completed stage can be selected in the TAT stage filter; vendor-finalization TAT is shown only when a recognized supplier confirmation date exists in the source workbook. The "Completed stage intervals" KPI counts deduplicated linked stage pairs with both dates after current filters; one PO can contribute an interval to more than one stage.
 
+### Calculation & parameter master
+
+The Calculation master page lists editable quotation total, average value, INR conversion, and IQR outlier calculation sets. Each set has editable labels and parameters, a visual formula flow, and a live preview; changes are saved in the browser alongside the dashboard preferences. These master previews do not change the existing report calculations or workbook data.
+
+### Graph master
+
+The Graph master page provides editable quotation graph sets for organization counts, usage share, monthly trends, and converted INR value. Graph parameters control the grouping dimension, measure, visualization type (bar, pie, or line), and number of groups shown. Graph set edits persist in the browser and update only the master preview; existing report charts are unchanged.
+
+### Report master
+
+The Report master page manages the quotation report catalog. Report names and descriptions can be edited, and reports can be shown or hidden in the report library; edits are saved locally and reflected in the live catalog. The page also shows whether the loaded workbook supports each report and previews its grouped quotation data. At least one report remains enabled.
+
 ### Raw workbook and processed data
 
 The Raw data page offers separate Raw workbook and Processed data views. The raw view displays the original worksheet column headings and cell values (including extra columns not used by the report); it does not add derived Usage or INR fields. The processed view shows normalized quotation records and converted INR values. Both views support searching, sorting, and the available slicers.
