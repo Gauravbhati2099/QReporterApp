@@ -342,7 +342,7 @@ function getComparisonSortValue(entry, key) {
   return entry.label
 }
 
-function UsageTrendChart({ title, subtitle, series, formatValue, currencyScale = false }) {
+function UsageTrendChart({ title, subtitle, series, formatValue, currencyScale = false, wholeNumberScale = false }) {
   const width = 760
   const height = 300
   // Currency ticks can be much wider than count/percentage labels. Reserve
@@ -353,6 +353,12 @@ function UsageTrendChart({ title, subtitle, series, formatValue, currencyScale =
   const visibleSeries = series.filter((item) => item.visible !== false)
   const pointCount = Math.max(0, ...visibleSeries.map((item) => item.points.length))
   const maximum = Math.max(0, ...visibleSeries.flatMap((item) => item.points.map((point) => Number.isFinite(point.value) ? point.value : 0)))
+  const wholeNumberIntervals = wholeNumberScale ? Math.max(1, Math.min(4, Math.ceil(maximum))) : 4
+  const wholeNumberStep = wholeNumberScale ? Math.max(1, Math.ceil(maximum / wholeNumberIntervals)) : 0
+  const axisMaximum = wholeNumberScale ? wholeNumberStep * wholeNumberIntervals : maximum
+  const axisTicks = wholeNumberScale
+    ? Array.from({ length: wholeNumberIntervals + 1 }, (_, index) => wholeNumberStep * (wholeNumberIntervals - index))
+    : Array.from({ length: 5 }, (_, index) => maximum * (4 - index) / 4)
   // Keep currency ticks in a single unit. formatMoney chooses lakh/crore for
   // each value separately, which can make a rising axis appear to go backwards.
   const currencyAxisUnit = maximum >= 10_000_000 ? 10_000_000 : maximum >= 100_000 ? 100_000 : 1
@@ -379,16 +385,15 @@ function UsageTrendChart({ title, subtitle, series, formatValue, currencyScale =
       {pointCount ? (
         <div className="trend-chart-scroll">
           <svg aria-label={title} className="trend-line-chart" role="img" viewBox={`0 0 ${width} ${height}`}>
-            {Array.from({ length: 5 }, (_, index) => {
-              const y = inset.top + plotHeight * index / 4
-              const value = maximum * (4 - index) / 4
+            {axisTicks.map((value, index) => {
+              const y = inset.top + plotHeight * index / (axisTicks.length - 1)
               return <g key={index}><line className="trend-grid-line" x1={inset.left} x2={width - inset.right} y1={y} y2={y} /><text className="trend-axis-label" textAnchor="end" x={inset.left - 8} y={y + 4}>{axisFormatter(value)}</text></g>
             })}
             {visibleSeries.map((item) => {
               const validPoints = item.points.flatMap((point, index) => Number.isFinite(point.value) ? [{
                 ...point,
                 x: inset.left + (pointCount < 2 ? plotWidth / 2 : index / (pointCount - 1) * plotWidth),
-                y: inset.top + plotHeight - (maximum ? point.value / maximum : 0) * plotHeight,
+                y: inset.top + plotHeight - (axisMaximum ? point.value / axisMaximum : 0) * plotHeight,
               }] : [])
               const path = validPoints.map((point, index) => `${index ? 'L' : 'M'} ${point.x.toFixed(1)} ${point.y.toFixed(1)}`).join(' ')
               return <g key={item.key}><path d={path} fill="none" stroke={item.color} strokeLinecap="round" strokeLinejoin="round" strokeWidth="3" />{validPoints.map((point) => <circle aria-label={`${item.label}, ${point.label}: ${formatValue(point.value)}`} cx={point.x} cy={point.y} fill={item.color} key={point.key} r="6" stroke="var(--surface)" strokeWidth="2"><title>{`${item.label} · ${point.label} — ${formatValue(point.value)}`}</title></circle>)}</g>
@@ -2087,6 +2092,7 @@ function AppShell() {
                     <UsageTrendChart
                       formatValue={trendMetricMode === 'percent' ? (value) => `${value.toFixed(0)}%` : (value) => formatCount(value)}
                       series={trendSeries}
+                      wholeNumberScale={trendMetricMode === 'count'}
                       title={trendMetricMode === 'percent' ? 'Config vs Manual share' : 'Quotation volume'}
                       subtitle={trendMetricMode === 'percent'
                         ? `Percentage of quotations in each ${trendIntervalLabel.toLowerCase()} bracket`
