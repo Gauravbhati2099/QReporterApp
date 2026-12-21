@@ -1686,6 +1686,41 @@
   margin-top: 22px;
 }
 
+.material-usage-heatmap table {
+  min-width: 1050px;
+}
+
+.material-usage-heatmap th:first-child {
+  min-width: 190px;
+}
+
+.material-heatmap-cell {
+  min-width: 175px;
+  vertical-align: top;
+}
+
+.material-heatmap-cell strong,
+.material-heatmap-total strong {
+  display: block;
+  font-variant-numeric: tabular-nums;
+}
+
+.material-heatmap-cell small {
+  display: block;
+  max-width: 220px;
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: normal;
+}
+
+.material-heatmap-total {
+  background: var(--surface-soft);
+  font-variant-numeric: tabular-nums;
+  vertical-align: top;
+}
+
 .chart-panel {
   min-width: 0;
   padding: 15px 17px 12px;
@@ -2176,6 +2211,25 @@
   flex-wrap: wrap;
   gap: 8px;
   margin-left: auto;
+}
+
+.trend-table-dimension {
+  display: grid;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 650;
+}
+
+.trend-table-dimension select {
+  min-width: 190px;
+  min-height: 40px;
+  padding: 0 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  color: var(--text);
+  background: var(--surface);
+  font: inherit;
 }
 
 .summary-key-search {
@@ -3001,6 +3055,26 @@
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 16px;
+}
+
+.custom-report-section-heading {
+  grid-column: 1 / -1;
+  margin-top: 16px;
+  padding-top: 18px;
+  border-top: 1px solid var(--border);
+}
+
+.custom-report-section-heading h2 {
+  margin: 0;
+  color: var(--text-strong);
+  font-size: 19px;
+  font-weight: 500;
+}
+
+.custom-report-section-heading p {
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: 13px;
 }
 
 .procurement-report-card:first-child {

@@ -22,10 +22,7 @@ const createFieldSetter = (set, field) => (value) =>
   }))
 
 const QUOTATION_REPORTS = new Set([
-  'salesOrganization', 'salesOrganizationName', 'salesDocumentTypeDescription', 'soldToPartyName', 'salesOffice',
-  'salesGroup', 'salesDistrictName', 'salesDistrict', 'distributionChannelName', 'distributionChannel', 'divisionName', 'division',
-  'materialDescription', 'material', 'plant', 'overallStatusDescription', 'referenceStatusDescription',
-  'orderReasonDescription', 'rejectionReasonDescription', 'createdBy', 'usage', 'currency', 'trend',
+  'trend',
 ])
 
 export const useAppStore = create(persist((set) => ({
@@ -36,7 +33,7 @@ export const useAppStore = create(persist((set) => ({
   selections: initialSelections(),
   dateFrom: '',
   dateTo: '',
-  groupBy: 'salesOrganizationName',
+  groupBy: 'trend',
   query: '',
   outlierFilter: 'all',
   percentileTail: 5,
@@ -78,10 +75,8 @@ export const useAppStore = create(persist((set) => ({
   partialize: (state) => ({ groupBy: state.groupBy }),
   merge: (persistedState, currentState) => ({
     ...currentState,
-    groupBy: persistedState?.groupBy === 'salesOrganization'
-      ? 'salesOrganizationName'
-      : QUOTATION_REPORTS.has(persistedState?.groupBy)
-        ? persistedState.groupBy
-        : currentState.groupBy,
+    groupBy: QUOTATION_REPORTS.has(persistedState?.groupBy)
+      ? persistedState.groupBy
+      : currentState.groupBy,
   }),
 }))

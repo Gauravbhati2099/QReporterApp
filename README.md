@@ -20,10 +20,12 @@ The app supports SAP quotation exports and procurement dumps containing PO item 
 
 The upload screen detects the workbook type automatically:
 
-- **Quotation reports:** Sales document, Created By, Sales Organization, Document Currency, Net Value (Header), and Document Date.
+- **Quotation reports:** Sales document, Created By, Sales Organization, Document Currency, Net Value (Header), and Document Date; or quotation exports with QUOTATIONNUMBER, CREATEDBY, SALESORGANIZATION, CURRENCY, HEADERNETVALUE, and CREATEDON.
 - **Procurement MIS:** Plant, Vendor (or Name), PO no., and PO Item No. Additional reports become available when their required PR, GRN, MIRO, GST, payment, logistics, or status columns are present.
 
 Procurement report cards are filtered against each report's fixed required columns. Procurement summaries retain PO items, GRN items, and MIRO documents at their distinct transaction levels; PO values are not multiplied by multiple GRNs. Currencies are not converted unless the workbook provides the necessary exchange-rate data, and blank MIRO references are not treated as proof of unpaid invoices.
+
+Quotation report labels use descriptions from the embedded inquiry master when a matching code is available. Source descriptions take precedence, while unknown or ambiguous codes remain unchanged.
 
 ## How it works
 
@@ -60,6 +62,8 @@ Quotation workbook required columns:
 - Document Currency
 - Net Value (Header)
 - Document Date
+
+The custom quotation export schema also supports the corresponding uppercase headers and additional fields such as DOCUMENTDATE, QUOTATIONDATE, VALIDUNTIL, CUSTOMERCODE, DOCUMENTCATEGORY, USAGETYPE, QUOTATIONSTATUS, REGION, CUSTOMERGROUP, PRODUCTGROUP, MATERIALCODE, ORDERQUANTITY, NETPRICE, ITEMNETVALUE, PLANT, and STORAGELOCATION. Quotation analysis is focused on Trend Analysis; its filters apply to the trend charts and tables. Usage Type and Usage Group are separate filters. The trend table defaults to time brackets and can be regrouped by available quotation fields, including Customer Group and Product Group. Each quotation is assigned the Product Group that occurs most often across its item rows; ties go to the first occurrence in the workbook. The second heatmap selector switches its grouping from Material to other available fields, including Usage Type, Customer Group, and Product Group; heatmap totals and percentages update with the active filters. Large tables initially show up to 100 groups and can be searched or expanded. `CREATEDON` is the primary date filter; workbook dates written as `DD/MM/YYYY` are interpreted as day-first. Custom quotation rows with missing or implausible `CREATEDON` dates, or invalid populated date fields, are excluded. The original source-row view retains the workbook columns and valid dated item rows.
 
 If a quotation workbook is missing any required column, the import fails with a clear message. Procurement workbooks are detected and validated separately.
 
@@ -115,6 +119,8 @@ The parser deduplicates repeated lines for the same sales document:
 - conflicting values for the same sales document trigger an error rather than silently mixing corrupted/duplicate data
 
 This is important because a single SAP sales document should not appear with different sales organizations, dates, currencies, or amounts inside the same workbook.
+
+The custom quotation export can contain multiple item rows for one quotation. Reports retain one quotation-level record and header value per quotation, while item-level dimension values are combined across its rows to avoid multiplying quotation totals. The raw workbook view remains available for row-by-row item analysis.
 
 ### 6. State and storage
 

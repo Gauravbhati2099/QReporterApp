@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, memo, useEffect, useMemo, useRef, useState } from 'react'
 import {
   BrowserRouter,
   NavLink,
@@ -10,14 +10,18 @@ import {
   useParams,
 } from 'react-router-dom'
 import {
+  buildQuotationSummaryTables,
   formatCount,
   formatDateLabel,
   formatMoney,
   getDateBounds,
+  getMostFrequentValue,
   getModifiedZScoreOutlierRows,
   getOutlierRows,
   getPercentileBounds,
+  isValidCustomDate,
 } from './lib/reportData'
+import { getInquiryMasterDescription } from './lib/inquiryMaster'
 import {
   getAvailableProcurementReports,
   PROCUREMENT_REPORTS,
@@ -41,13 +45,38 @@ import ReportErrorBoundary from './ReportErrorBoundary'
 import ReportExportMenu from './ReportExportMenu'
 import ReportInsightsSummary from './ReportInsightsSummary'
 import ReportNavigation from './ReportNavigation'
-import { exportReportsToHtml, exportRowsToExcel } from './lib/reportExport'
 import './App.css'
 
+const MASTER_FILTERS = [
+  { key: 'organizations', label: 'Sales Organization', rowKey: 'salesOrganization', masterField: 'salesOrganization' },
+  { key: 'salesDocumentType', label: 'Sales document type', rowKey: 'salesDocumentType', masterField: 'salesDocumentType' },
+  { key: 'salesGroup', label: 'Sales group', rowKey: 'salesGroup', masterField: 'salesGroup' },
+  { key: 'salesDistrict', label: 'Sales district', rowKey: 'salesDistrict', masterField: 'salesDistrict' },
+  { key: 'priceListType', label: 'Source', rowKey: 'priceListType', masterField: 'priceListType' },
+  { key: 'customerGroup', label: 'Product', rowKey: 'customerGroup', masterField: 'customerGroup' },
+  { key: 'usageType', label: 'Usage type', rowKey: 'usageType', masterField: 'usageType' },
+  { key: 'region', label: 'Region', rowKey: 'region' },
+  { key: 'productGroup', label: 'Product group', rowKey: 'productGroup' },
+]
+
+const CUSTOM_QUOTATION_HEADER_FIELDS = [
+  'customerCode',
+  'soldToPartyName',
+  'documentCategory',
+  'usageType',
+  'quotationStatus',
+  'overallStatusDescription',
+  'priceListType',
+  'region',
+  'customerGroup',
+  'deliveryBlock',
+  'billingBlock',
+]
+
 const FILTERS = [
-  { key: 'organizations', label: 'Sales Organization', rowKey: 'salesOrganization' },
+  MASTER_FILTERS[0],
   { key: 'usages', label: 'Usage group', rowKey: 'usage' },
-  { key: 'currencies', label: 'Currency', rowKey: 'currency' },
+  ...MASTER_FILTERS.slice(1),
 ]
 
 function ProcurementReportRoute({ reports, columns, fileName, summaryTables, isPresenting, navigate, onPreviewPrint, onTogglePresentation }) {
@@ -131,13 +160,28 @@ const CHART_GROUPS = [
   { key: 'divisionName', codeKey: 'division', label: 'Division' },
   { key: 'materialDescription', codeKey: 'material', label: 'Material' },
   { key: 'plant', label: 'Plant' },
-  { key: 'overallStatusDescription', codeKey: 'overallStatus', label: 'Overall status' },
+  { key: 'overallStatusDescription', codeKey: 'overallStatus', label: 'Quotation / overall status' },
   { key: 'referenceStatusDescription', codeKey: 'referenceStatus', label: 'Reference status' },
   { key: 'orderReasonDescription', codeKey: 'orderReason', label: 'Order reason' },
   { key: 'rejectionReasonDescription', codeKey: 'rejectionReason', label: 'Rejection reason' },
   { key: 'createdBy', label: 'Created by' },
   { key: 'usage', label: 'Usage group' },
   { key: 'currency', label: 'Currency' },
+  { key: 'customerCode', label: 'Customer code' },
+  { key: 'documentCategory', label: 'Document category' },
+  { key: 'usageType', label: 'Usage type' },
+  { key: 'quotationStatus', label: 'Quotation status' },
+  { key: 'region', label: 'Region' },
+  { key: 'customerGroup', label: 'Product' },
+  { key: 'priceListType', label: 'Source' },
+  { key: 'productGroup', label: 'Product group' },
+  { key: 'deliveryBlock', label: 'Delivery block' },
+  { key: 'billingBlock', label: 'Billing block' },
+  { key: 'salesUnit', label: 'Sales unit' },
+  { key: 'storageLocation', label: 'Storage location' },
+  { key: 'createdOn', label: 'Created on' },
+  { key: 'quotationDate', label: 'Quotation date' },
+  { key: 'validToDate', label: 'Valid until' },
 ]
 
 const REPORT_CARDS = [
@@ -151,7 +195,7 @@ const REPORT_CARDS = [
   {
     id: 'customer',
     title: 'Customer performance',
-    description: 'Rank sold-to customers by quotation volume and converted INR value.',
+    description: 'Rank customers by quotation volume and converted INR value.',
     groupBy: 'soldToPartyName',
     icon: 'file',
   },
@@ -161,6 +205,7 @@ const REPORT_CARDS = [
     description: 'Compare quotations by district description and SAP district code, with Config and Manual value splits.',
     groupBy: 'salesDistrictName',
     icon: 'chart',
+    customUnsupported: true,
   },
   {
     id: 'distribution-channel',
@@ -213,10 +258,11 @@ const REPORT_CARDS = [
   },
   {
     id: 'status',
-    title: 'Status analysis',
-    description: 'Review quotation volume and converted INR value by status description and SAP status code.',
+    title: 'Quotation status',
+    description: 'Review quotation volume and converted INR value by status.',
     groupBy: 'overallStatusDescription',
     icon: 'check',
+    customUnsupported: true,
   },
   {
     id: 'order-reason',
@@ -224,6 +270,7 @@ const REPORT_CARDS = [
     description: 'Compare quotation volume and converted INR value by order reason description and SAP code.',
     groupBy: 'orderReasonDescription',
     icon: 'file',
+    customUnsupported: true,
   },
   {
     id: 'creator',
@@ -253,13 +300,126 @@ const REPORT_CARDS = [
     groupBy: 'trend',
     icon: 'chart',
   },
+  {
+    id: 'document-category',
+    title: 'Document category',
+    description: 'Review quotation volume and value by document category.',
+    groupBy: 'documentCategory',
+    icon: 'file',
+    custom: true,
+  },
+  {
+    id: 'usage-type',
+    title: 'Usage type',
+    description: 'Compare quotation volume and value by the source usage type.',
+    groupBy: 'usageType',
+    icon: 'chart',
+    custom: true,
+  },
+  {
+    id: 'quotation-status',
+    title: 'Quotation status',
+    description: 'Review quotation volume and value by quotation status.',
+    groupBy: 'quotationStatus',
+    icon: 'check',
+    custom: true,
+  },
+  {
+    id: 'region',
+    title: 'Region',
+    description: 'Compare quotation volume and value by region.',
+    groupBy: 'region',
+    icon: 'chart',
+    custom: true,
+  },
+  {
+    id: 'customer-group',
+    title: 'Customer group',
+    description: 'Compare quotation volume and value by customer group.',
+    groupBy: 'customerGroup',
+    icon: 'chart',
+    custom: true,
+  },
+  {
+    id: 'price-list-type',
+    title: 'Price list type',
+    description: 'Compare quotation volume and value by price list type.',
+    groupBy: 'priceListType',
+    icon: 'file',
+    custom: true,
+  },
+  {
+    id: 'product-group',
+    title: 'Product group',
+    description: 'Assign each quotation to its most frequent item product group; ties use the first item.',
+    groupBy: 'productGroup',
+    icon: 'chart',
+    custom: true,
+  },
+  {
+    id: 'delivery-block',
+    title: 'Delivery block',
+    description: 'Review quotation volume and value by delivery block.',
+    groupBy: 'deliveryBlock',
+    icon: 'file',
+    custom: true,
+  },
+  {
+    id: 'billing-block',
+    title: 'Billing block',
+    description: 'Review quotation volume and value by billing block.',
+    groupBy: 'billingBlock',
+    icon: 'file',
+    custom: true,
+  },
+  {
+    id: 'sales-unit',
+    title: 'Sales unit',
+    description: 'Compare quotations by item sales unit.',
+    groupBy: 'salesUnit',
+    icon: 'chart',
+    custom: true,
+  },
+  {
+    id: 'storage-location',
+    title: 'Storage location',
+    description: 'Review quotation volume and value by storage location.',
+    groupBy: 'storageLocation',
+    icon: 'chart',
+    custom: true,
+  },
+  {
+    id: 'created-on',
+    title: 'Created-on date',
+    description: 'Compare quotations by their workbook creation date.',
+    groupBy: 'createdOn',
+    icon: 'chart',
+    custom: true,
+  },
+  {
+    id: 'quotation-date',
+    title: 'Quotation date',
+    description: 'Compare quotations by quotation date.',
+    groupBy: 'quotationDate',
+    icon: 'chart',
+    custom: true,
+  },
+  {
+    id: 'valid-until',
+    title: 'Validity date',
+    description: 'Review quotation count and value by validity date.',
+    groupBy: 'validToDate',
+    icon: 'chart',
+    custom: true,
+  },
 ]
 
 const QUOTATION_REQUIRED_COLUMNS = 'Sales Document, Created By, Sales Organization, Document Currency, Net Value (Header), Document Date'
+const CUSTOM_QUOTATION_REQUIRED_COLUMNS = 'QUOTATIONNUMBER, CREATEDBY, SALESORGANIZATION, CURRENCY, HEADERNETVALUE, CREATEDON'
 
 const REPORT_DIMENSION_COLUMNS = {
   salesOrganizationName: 'Sales Organization Name / Sales Organization',
-  soldToPartyName: 'Sold-To Party Name',
+  soldToPartyName: 'Sold-To Party Name / CUSTOMERCODE',
   salesDistrictName: 'Sales district name / Sales district',
   distributionChannelName: 'Distribution Channel Name / Distribution Channel',
   salesOffice: 'Sales office',
@@ -268,12 +428,27 @@ const REPORT_DIMENSION_COLUMNS = {
   plant: 'Plant',
   divisionName: 'Division Name / Division',
   salesDocumentTypeDescription: 'Sales Document Type Description / Sales Document Type',
-  overallStatusDescription: 'Overall Status Description / Overall Status',
+  overallStatusDescription: 'QUOTATIONSTATUS / Overall Status Description / Overall Status',
   orderReasonDescription: 'Order Reason Description / Order Reason',
   createdBy: 'Created By',
   usage: 'Created By (classifies Config vs Manual)',
   currency: 'Document Currency',
   trend: 'Document Date, Created By',
+  customerCode: 'CUSTOMERCODE',
+  documentCategory: 'DOCUMENTCATEGORY',
+  usageType: 'USAGETYPE',
+  quotationStatus: 'QUOTATIONSTATUS',
+  region: 'REGION',
+  customerGroup: 'CUSTOMERGROUP',
+  priceListType: 'PRICELISTTYPE',
+  productGroup: 'PRODUCTGROUP',
+  deliveryBlock: 'DELIVERYBLOCK',
+  billingBlock: 'BILLINGBLOCK',
+  salesUnit: 'SALESUNIT',
+  storageLocation: 'STORAGELOCATION',
+  createdOn: 'CREATEDON',
+  quotationDate: 'QUOTATIONDATE',
+  validToDate: 'VALIDUNTIL',
 }
 
 const quotationReportTitle = (key) => REPORT_CARDS.find((report) => report.groupBy === key)?.title ?? 'Quotation report'
@@ -412,6 +587,278 @@ function UsageTrendChart({ title, subtitle, series, formatValue, currencyScale =
   )
 }
 
+function parseReportAmount(value) {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null
+  const text = String(value ?? '').trim()
+  if (!text) return null
+  const negative = /^\(.*\)$/.test(text)
+  const amount = Number(text.replace(/[(),₹$€£\s]/g, '').replace(/,/g, ''))
+  return Number.isFinite(amount) ? (negative ? -amount : amount) : null
+}
+
+function finalizeUsageHeatmap(groups, dimensionLabel, hasConvertedValues) {
+  const entries = [...groups.values()].map((group) => {
+    const CONFIGURATOR = {
+      count: group.CONFIGURATOR.documents.size,
+      inr: group.CONFIGURATOR.inr,
+      convertedItems: group.CONFIGURATOR.convertedItems,
+    }
+    const MANUAL = {
+      count: group.MANUAL.documents.size,
+      inr: group.MANUAL.inr,
+      convertedItems: group.MANUAL.convertedItems,
+    }
+    return {
+      key: group.key,
+      label: group.label,
+      CONFIGURATOR,
+      MANUAL,
+      total: {
+        count: CONFIGURATOR.count + MANUAL.count,
+        inr: CONFIGURATOR.inr + MANUAL.inr,
+        convertedItems: CONFIGURATOR.convertedItems + MANUAL.convertedItems,
+      },
+    }
+  }).sort((left, right) => right.total.count - left.total.count || left.label.localeCompare(right.label))
+
+  const totals = ['CONFIGURATOR', 'MANUAL'].reduce((result, group) => {
+    result[group] = entries.reduce((total, entry) => ({
+      count: total.count + entry[group].count,
+      inr: total.inr + entry[group].inr,
+      convertedItems: total.convertedItems + entry[group].convertedItems,
+    }), { count: 0, inr: 0, convertedItems: 0 })
+    return result
+  }, {})
+  totals.total = ['CONFIGURATOR', 'MANUAL'].reduce((total, group) => ({
+    count: total.count + totals[group].count,
+    inr: total.inr + totals[group].inr,
+    convertedItems: total.convertedItems + totals[group].convertedItems,
+  }), { count: 0, inr: 0, convertedItems: 0 })
+
+  return { hasDimension: true, dimensionLabel, hasConvertedValues, rows: entries, totals }
+}
+
+function buildMaterialUsageHeatmap(quotationRows, sourceRows, sourceColumns, dimensionKey) {
+  const materialCodeColumn = sourceColumns.find((column) => column.key === 'material')
+  const materialDescriptionColumn = sourceColumns.find((column) => column.key === 'materialDescription')
+  const materialColumn = materialCodeColumn ?? materialDescriptionColumn
+  const itemValueColumn = sourceColumns.find((column) => column.key === 'netValueItem')
+
+  if (dimensionKey !== 'material') {
+    const dimension = CHART_GROUPS.find((item) => item.key === dimensionKey)
+    if (!dimension) {
+      return { hasDimension: false, dimensionLabel: 'Selected field', hasConvertedValues: false, rows: [], totals: null }
+    }
+
+    const groups = new Map()
+    for (const quotation of quotationRows) {
+      const rawDescription = String(quotation[dimension.key] ?? '').trim()
+      const rawCode = dimension.codeKey ? String(quotation[dimension.codeKey] ?? '').trim() : ''
+      const masterCode = rawCode || rawDescription
+      const masterDescription = getInquiryMasterDescription(dimension.codeKey ?? dimension.key, masterCode)
+      const label = rawDescription && rawCode && rawDescription !== rawCode
+        ? `${rawDescription} (${rawCode})`
+        : rawDescription || masterDescription || rawCode || 'Unspecified'
+      const key = rawCode || rawDescription || label
+      const group = groups.get(key) ?? {
+        key,
+        label,
+        CONFIGURATOR: { documents: new Set(), inr: 0, convertedItems: 0 },
+        MANUAL: { documents: new Set(), inr: 0, convertedItems: 0 },
+      }
+      const usage = quotation.usage === 'CONFIGURATOR' ? 'CONFIGURATOR' : 'MANUAL'
+      group[usage].documents.add(String(quotation.document))
+      if (quotation.inr != null) {
+        group[usage].inr += quotation.inr
+        group[usage].convertedItems += 1
+      }
+      groups.set(key, group)
+    }
+
+    return finalizeUsageHeatmap(
+      groups,
+      dimension.label,
+      quotationRows.some((row) => row.inr != null),
+    )
+  }
+
+  if (!materialColumn) {
+    return { hasDimension: false, dimensionLabel: 'Material', hasConvertedValues: Boolean(itemValueColumn), rows: [], totals: null }
+  }
+
+  const selectedDocuments = new Map(quotationRows.map((row) => [String(row.document), row]))
+  const materials = new Map()
+  for (const sourceRow of sourceRows) {
+    const quotation = selectedDocuments.get(String(sourceRow.document))
+    if (!quotation) continue
+
+    const materialCode = String(sourceRow.sourceValues?.[materialCodeColumn?.sourceIndex] ?? '').trim()
+    const materialFallback = String(sourceRow.sourceValues?.[materialColumn.sourceIndex] ?? '').trim()
+    const materialDescription = String(sourceRow.sourceValues?.[materialDescriptionColumn?.sourceIndex] ?? '').trim()
+    const key = materialCode || materialDescription || materialFallback || 'Unspecified'
+    const label = materialCode && materialDescription
+      ? `${materialDescription} (${materialCode})`
+      : materialCode || materialDescription || materialFallback || 'Unspecified'
+    const material = materials.get(key) ?? {
+      key,
+      label,
+      CONFIGURATOR: { documents: new Set(), inr: 0, convertedItems: 0 },
+      MANUAL: { documents: new Set(), inr: 0, convertedItems: 0 },
+    }
+    const usage = quotation.usage === 'CONFIGURATOR' ? 'CONFIGURATOR' : 'MANUAL'
+    material[usage].documents.add(String(sourceRow.document))
+
+    const itemValue = itemValueColumn
+      ? parseReportAmount(sourceRow.sourceValues?.[itemValueColumn.sourceIndex])
+      : null
+    const exchangeRate = quotation.currency === 'INR'
+      ? 1
+      : Number.isFinite(quotation.inr) && Number.isFinite(quotation.amount) && quotation.amount !== 0
+        ? quotation.inr / quotation.amount
+        : null
+    if (itemValue != null && exchangeRate != null) {
+      material[usage].inr += itemValue * exchangeRate
+      material[usage].convertedItems += 1
+    }
+    materials.set(key, material)
+  }
+
+  return finalizeUsageHeatmap(materials, 'Material', Boolean(itemValueColumn))
+}
+
+function formatHeatmapShare(value, total) {
+  return total ? `${(value / total * 100).toFixed(1)}%` : '—'
+}
+
+function heatmapCellStyle(value, total, color) {
+  const share = total ? Math.min(1, Math.abs(value / total)) : 0
+  return { backgroundColor: `rgba(${color}, ${0.06 + share * 0.25})` }
+}
+
+const MaterialUsageHeatmap = memo(function MaterialUsageHeatmap({ data, dimensions, dimensionKey, onDimensionChange }) {
+  const [search, setSearch] = useState('')
+  const [visibleCount, setVisibleCount] = useState(100)
+  const matchingRows = useMemo(() => {
+    const query = search.trim().toLowerCase()
+    return query
+      ? data.rows.filter((row) => row.label.toLowerCase().includes(query))
+      : data.rows
+  }, [data.rows, search])
+  const visibleRows = matchingRows.slice(0, visibleCount)
+  const usageGroups = [
+    { key: 'CONFIGURATOR', label: 'Config', color: '52, 85, 166' },
+    { key: 'MANUAL', label: 'Manual', color: '186, 96, 55' },
+  ]
+
+  return (
+    <section aria-label={`${data.dimensionLabel} usage heatmap`} className="panel table-panel trend-table-panel material-usage-heatmap">
+      <div className="table-heading">
+        <div>
+          <h2>{data.dimensionLabel} usage heatmap</h2>
+          <p>Quotation counts and converted INR by {data.dimensionLabel.toLowerCase()}; totals add Config and Manual</p>
+        </div>
+        <div className="table-tools">
+          <label className="trend-table-dimension">
+            <span>Heatmap field</span>
+            <select
+              aria-label="Heatmap field"
+              onChange={(event) => {
+                setSearch('')
+                setVisibleCount(100)
+                onDimensionChange(event.target.value)
+              }}
+              value={dimensionKey}
+            >
+              {dimensions.map((dimension) => (
+                <option key={dimension.key} value={dimension.key}>{dimension.label}</option>
+              ))}
+              {!dimensions.length && <option value="material">No fields available</option>}
+            </select>
+          </label>
+          <label className="summary-key-search">
+            <span className="sr-only">Search heatmap groups</span>
+            <input
+              aria-label="Search heatmap groups"
+              onChange={(event) => {
+                setSearch(event.target.value)
+                setVisibleCount(100)
+              }}
+              placeholder="Search groups"
+              type="search"
+              value={search}
+            />
+          </label>
+          <span className="result-pill">{formatCount(matchingRows.length)} groups</span>
+        </div>
+      </div>
+      {data.hasDimension && matchingRows.length ? (
+        <div className="table-scroll">
+          <table>
+            <thead>
+              <tr><th rowSpan="2">{data.dimensionLabel}</th><th colSpan="3">Quotation count</th><th colSpan="3">Converted value (INR)</th></tr>
+              <tr><th>Config</th><th>Manual</th><th>Total</th><th>Config</th><th>Manual</th><th>Total</th></tr>
+            </thead>
+            <tbody>
+              {visibleRows.map((entry) => (
+                <tr key={entry.key}>
+                  <th scope="row">{entry.label}</th>
+                  {usageGroups.map((usageGroup) => (
+                    <td
+                      className="material-heatmap-cell"
+                      key={`${usageGroup.key}-count`}
+                      style={heatmapCellStyle(entry[usageGroup.key].count, data.totals[usageGroup.key].count, usageGroup.color)}
+                    >
+                      <strong>{formatCount(entry[usageGroup.key].count)}</strong>
+                      <small>{formatHeatmapShare(entry[usageGroup.key].count, entry.total.count)} of group · {formatHeatmapShare(entry[usageGroup.key].count, data.totals[usageGroup.key].count)} of {usageGroup.label}</small>
+                    </td>
+                  ))}
+                  <td className="material-heatmap-total"><strong>{formatCount(entry.total.count)}</strong></td>
+                  {usageGroups.map((usageGroup) => (
+                    <td
+                      className="material-heatmap-cell"
+                      key={`${usageGroup.key}-value`}
+                      style={heatmapCellStyle(entry[usageGroup.key].inr, data.totals[usageGroup.key].inr, usageGroup.color)}
+                    >
+                      <strong>{data.hasConvertedValues && entry[usageGroup.key].convertedItems ? formatMoney(entry[usageGroup.key].inr, 'INR') : '—'}</strong>
+                      <small>{formatHeatmapShare(entry[usageGroup.key].inr, entry.total.inr)} of group · {formatHeatmapShare(entry[usageGroup.key].inr, data.totals[usageGroup.key].inr)} of {usageGroup.label}</small>
+                    </td>
+                  ))}
+                  <td className="material-heatmap-total"><strong>{data.hasConvertedValues && entry.total.convertedItems ? formatMoney(entry.total.inr, 'INR') : '—'}</strong></td>
+                </tr>
+              ))}
+            </tbody>
+            <tfoot>
+              <tr>
+                <th scope="row">All {data.dimensionLabel.toLowerCase()} groups</th>
+                {usageGroups.map((group) => <td key={`${group.key}-count-total`}><strong>{formatCount(data.totals[group.key].count)}</strong></td>)}
+                <td><strong>{formatCount(data.totals.total.count)}</strong></td>
+                {usageGroups.map((group) => <td key={`${group.key}-value-total`}><strong>{data.hasConvertedValues && data.totals[group.key].convertedItems ? formatMoney(data.totals[group.key].inr, 'INR') : '—'}</strong></td>)}
+                <td><strong>{data.hasConvertedValues && data.totals.total.convertedItems ? formatMoney(data.totals.total.inr, 'INR') : '—'}</strong></td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+      ) : <div className="chart-empty">
+        {data.hasDimension
+          ? `No ${data.dimensionLabel.toLowerCase()} rows match the active filters${search ? ' and search' : ''}.`
+          : `${data.dimensionLabel} fields are not available in this workbook.`}
+      </div>}
+      {visibleRows.length < matchingRows.length && (
+        <div className="table-more">
+          <span>Showing {formatCount(visibleRows.length)} of {formatCount(matchingRows.length)} groups</span>
+          <button className="button button-outline" onClick={() => setVisibleCount((count) => count + 100)} type="button">Show 100 more</button>
+        </div>
+      )}
+      <div className="table-footer">
+        <span>Each cell shows its share of the group total and the Config or Manual total.</span>
+        <span>{data.dimensionLabel === 'Material'
+          ? 'Quotes with multiple materials count once for each material.'
+          : 'Each quotation is assigned to one selected field group; values use converted header totals.'}</span>
+      </div>
+    </section>
+  )
+})
+
 function Icon({ name, size = 18 }) {
   const paths = {
     chart: <><rect x="3" y="12" width="4" height="9" rx="1" /><rect x="10" y="7" width="4" height="14" rx="1" /><rect x="17" y="3" width="4" height="18" rx="1" /></>,
@@ -447,7 +894,7 @@ function Icon({ name, size = 18 }) {
   )
 }
 
-function MultiSelect({ label, options, selected, onChange }) {
+function MultiSelect({ label, options, selected, onChange, formatOption = (value) => value || 'Unspecified' }) {
   const menuRef = useRef(null)
   const selectedCount = selected.length
   const summary =
@@ -500,7 +947,7 @@ function MultiSelect({ label, options, selected, onChange }) {
                 type="checkbox"
                 value={option}
               />
-              <span>{option}</span>
+              <span>{formatOption(option)}</span>
               <span className="check-mark"><Icon name="check" size={13} /></span>
             </label>
           ))}
@@ -767,19 +1214,110 @@ function getDataCellValue(row, column, view, datasetType) {
   return row[column.key] || '—'
 }
 
+function normalizeCachedCustomQuotation(imported) {
+  if (imported?.datasetType !== 'custom-quotation') return imported
+
+  const rows = imported.rows
+    .filter((row) =>
+      isValidCustomDate(row.createdOn) &&
+      isValidCustomDate(row.date) &&
+      ['quotationDate', 'validToDate'].every(
+        (field) => !row[field] || isValidCustomDate(row[field]),
+      ),
+    )
+    .map((row) => ({ ...row, date: row.createdOn }))
+  const datesByDocument = new Map(rows.map((row) => [String(row.document), row.createdOn]))
+  const originalSourceRows = imported.sourceRows ?? imported.rows
+  const sourceRows = originalSourceRows
+    .filter((row) => !row.document || datesByDocument.has(String(row.document)))
+    .map((row) => {
+      const date = datesByDocument.get(String(row.document))
+      return date ? { ...row, date } : row
+    })
+  const customColumns = (imported.sourceColumns ?? [])
+    .filter((column) => [...CUSTOM_QUOTATION_HEADER_FIELDS, 'productGroup'].includes(column.key))
+  const hasProductGroupColumn = customColumns.some((column) => column.key === 'productGroup')
+  const customValuesByDocument = new Map()
+  for (const sourceRow of sourceRows) {
+    if (!sourceRow.document) continue
+    const values = customValuesByDocument.get(String(sourceRow.document)) ?? { productGroups: [] }
+    for (const column of customColumns) {
+      const value = String(sourceRow.sourceValues?.[column.sourceIndex] ?? '').trim()
+      if (!value) continue
+      if (column.key === 'productGroup') {
+        values.productGroups.push(value)
+      } else if (!values[column.key]) {
+        values[column.key] = value
+      }
+    }
+    customValuesByDocument.set(String(sourceRow.document), values)
+  }
+  const normalizedRows = rows.map((row) => {
+    const customValues = customValuesByDocument.get(String(row.document))
+    if (!customValues) return row
+    const { productGroups, ...headerValues } = customValues
+    return {
+      ...row,
+      ...headerValues,
+      ...(hasProductGroupColumn
+        ? { productGroup: getMostFrequentValue(productGroups) }
+        : {}),
+    }
+  })
+  const invalidDateRows = Math.max(
+    imported.invalidDateRows ?? 0,
+    originalSourceRows.filter(
+      (row) => row.document && !datesByDocument.has(String(row.document)),
+    ).length,
+  )
+
+  return {
+    ...imported,
+    rows: normalizedRows,
+    sourceRows,
+    validSourceRows: sourceRows.filter((row) => row.document).length,
+    repeatedItemRows: Math.max(0, sourceRows.filter((row) => row.document).length - rows.length),
+    invalidDateRows,
+    summaryTables: buildQuotationSummaryTables(normalizedRows),
+  }
+}
+
 function summarizeSelectedValues(selected, options) {
   if (selected.length === options.length) return 'All'
   return selected.length ? selected.join(', ') : 'None'
 }
 
+function getRowFilterValues(rows, rowKey) {
+  const values = [...new Set(rows.map((row) => String(row[rowKey] ?? '').trim()))]
+  return values.some(Boolean)
+    ? values.sort((left, right) => left.localeCompare(right, undefined, { numeric: true }))
+    : []
+}
+
+function getMasterFilterLabel(masterField, value) {
+  if (!value) return 'Unspecified'
+  const description = getInquiryMasterDescription(masterField, value)
+  return description ? `${description} (${value})` : value
+}
+
 function getWorkbookSelections(imported) {
   if (imported.datasetType === 'procurement') {
-    return { organizations: [], usages: [], currencies: [] }
+    return Object.fromEntries(FILTERS.map((filter) => [filter.key, []]))
   }
-  return imported.summaryTables?.options ?? {
+
+  const masterSelections = Object.fromEntries(
+    MASTER_FILTERS.map((filter) => [
+      filter.key,
+      getRowFilterValues(imported.rows, filter.rowKey),
+    ]),
+  )
+  return {
+    ...(imported.summaryTables?.options ?? {
     organizations: [...new Set(imported.rows.map((row) => row.salesOrganization))],
     usages: [...new Set(imported.rows.map((row) => row.usage))],
     currencies: [...new Set(imported.rows.map((row) => row.currency))],
+    }),
+    ...masterSelections,
   }
 }
 
@@ -815,10 +1353,18 @@ function AppShell() {
   const [comparisonSearch, setComparisonSearch] = useState('')
   const [comparisonSort, setComparisonSort] = useState({ key: 'label', direction: 'asc' })
   const [trendSort, setTrendSort] = useState({ key: 'key', direction: 'asc' })
+  const [trendTableDimension, setTrendTableDimension] = useState('time')
+  const [trendTableSearch, setTrendTableSearch] = useState('')
+  const [visibleTrendCount, setVisibleTrendCount] = useState(100)
+  const [heatmapDimension, setHeatmapDimension] = useState('material')
   const [visibleComparisonCount, setVisibleComparisonCount] = useState(50)
   const isRestoring = useAppStore((state) => state.isRestoring)
   const rows = useAppStore((state) => state.rows)
   const datasetType = useAppStore((state) => state.datasetType)
+  const quotationReports = useMemo(
+    () => REPORT_CARDS.filter((report) => report.id === 'trend'),
+    [],
+  )
   const summaryTables = useAppStore((state) => state.summaryTables)
   const selections = useAppStore((state) => state.selections)
   const dateFrom = useAppStore((state) => state.dateFrom)
@@ -894,6 +1440,7 @@ function AppShell() {
           imported = await readWorkbookInWorker(file)
           void saveWorkbook(file, imported.sheetName, imported.datasetType, imported).catch(() => {})
         }
+        imported = normalizeCachedCustomQuotation(imported)
         if (!active) return
 
         const importedBounds = imported.summaryTables?.dateBounds ?? getDateBounds(imported.rows)
@@ -911,7 +1458,13 @@ function AppShell() {
           size: savedWorkbook.size,
           sheet: savedWorkbook.sheetName,
         })
-        setStatus('Saved workbook restored from this browser.')
+        setStatus(
+          `Saved workbook restored from this browser.${
+            imported.invalidDateRows
+              ? ` ${formatCount(imported.invalidDateRows)} row(s) with invalid dates were excluded.`
+              : ''
+          }`,
+        )
       } catch (caught) {
         if (active) {
           setError(
@@ -986,10 +1539,21 @@ function AppShell() {
     () => needsQuotationAnalysis && outlierFilter === 'percentile' ? getPercentileBounds(rows, percentileTail) : new Map(),
     [needsQuotationAnalysis, outlierFilter, percentileTail, rows],
   )
-  const options = useMemo(() => summaryTables?.options ?? {
-    organizations: [...new Set(rows.map((row) => row.salesOrganization))].sort((a, b) => a.localeCompare(b, undefined, { numeric: true })),
-    usages: [...new Set(rows.map((row) => row.usage))].sort(),
-    currencies: [...new Set(rows.map((row) => row.currency))].sort(),
+  const options = useMemo(() => {
+    const baseOptions = summaryTables?.options ?? {
+      organizations: getRowFilterValues(rows, 'salesOrganization'),
+      usages: getRowFilterValues(rows, 'usage'),
+      currencies: getRowFilterValues(rows, 'currency'),
+    }
+    return {
+      ...baseOptions,
+      ...Object.fromEntries(
+        MASTER_FILTERS.map((filter) => [
+          filter.key,
+          getRowFilterValues(rows, filter.rowKey),
+        ]),
+      ),
+    }
   }, [rows, summaryTables])
 
   const dateError = useMemo(() => {
@@ -1038,18 +1602,29 @@ function AppShell() {
       })
   }, [isRawDataRoute, rawDataColumns, rawDataRows, rawDataSearch, rawDataSlicers, rawDataSort])
 
+  const selectedFilterValues = useMemo(
+    () => Object.fromEntries(FILTERS.map((filter) => [
+      filter.key,
+      new Set(selections[filter.key] ?? options[filter.key] ?? []),
+    ])),
+    [options, selections],
+  )
   const selectedRows = useMemo(() => {
     if (!needsQuotationAnalysis || dateError) return []
     const effectiveTo = dateTo || dateFrom
     return rows.filter(
-      (row) =>
-        selections.organizations.includes(row.salesOrganization) &&
-        selections.usages.includes(row.usage) &&
-        selections.currencies.includes(row.currency) &&
-        (!dateFrom || row.date >= dateFrom) &&
-        (!effectiveTo || row.date <= effectiveTo),
+      (row) => {
+        const matchesSelections = FILTERS.every((filter) => {
+          const filterOptions = options[filter.key] ?? []
+          if (!filterOptions.length) return true
+          return selectedFilterValues[filter.key].has(String(row[filter.rowKey] ?? '').trim())
+        })
+        return matchesSelections &&
+          (!dateFrom || row.date >= dateFrom) &&
+          (!effectiveTo || row.date <= effectiveTo)
+      },
     )
-  }, [dateError, dateFrom, dateTo, needsQuotationAnalysis, rows, selections])
+  }, [dateError, dateFrom, dateTo, needsQuotationAnalysis, options, rows, selectedFilterValues])
 
   const filteredRows = useMemo(() => {
     if (outlierFilter === 'zero') return selectedRows.filter((row) => row.amount !== 0)
@@ -1106,10 +1681,21 @@ function AppShell() {
     const report = CHART_GROUPS.find((item) => item.key === groupBy)
     if (!report) return []
     const field = report.key
+    const isCustomDateDimension = datasetType === 'custom-quotation' &&
+      ['createdOn', 'quotationDate', 'validToDate'].includes(field)
     const results = new Map()
     for (const row of filteredRows) {
-      const code = report.codeKey ? String(row[report.codeKey] ?? '').trim() : ''
-      const description = String(row[field] ?? '').trim()
+      const rawDescription = String(row[field] ?? '').trim()
+      const rawCode = report.codeKey ? String(row[report.codeKey] ?? '').trim() : ''
+      const masterCode = rawCode || rawDescription
+      const masterDescription = getInquiryMasterDescription(report.codeKey ?? field, masterCode)
+      const code = rawCode || (masterDescription ? rawDescription : '')
+      const sourceDescription = rawDescription && rawCode && rawDescription !== rawCode
+        ? rawDescription
+        : masterDescription || rawDescription
+      const description = isCustomDateDimension && /^\d{4}-\d{2}-\d{2}$/.test(sourceDescription)
+        ? formatDateLabel(sourceDescription)
+        : sourceDescription
       const label = description && code && description !== code ? `${description} (${code})` : description || code || 'Unspecified'
       const identity = code || label
       const entry = results.get(identity) ?? { label, code, count: 0, inr: 0, CONFIGURATOR: { count: 0, inr: 0 }, MANUAL: { count: 0, inr: 0 } }
@@ -1123,7 +1709,7 @@ function AppShell() {
       results.set(identity, entry)
     }
     return [...results.values()].sort((left, right) => left.label.localeCompare(right.label, undefined, { numeric: true, sensitivity: 'base' }))
-  }, [filteredRows, groupBy])
+  }, [datasetType, filteredRows, groupBy])
   const chartEntries = reportSummary
   const filteredComparisonRows = useMemo(() => {
     const query = comparisonSearch.trim().toLowerCase()
@@ -1169,14 +1755,75 @@ function AppShell() {
     }
     return [...grouped.values()].sort((left, right) => left.key.localeCompare(right.key))
   }, [activeTrendInterval, filteredRows, groupBy, trendSpanDays])
-  const sortedTrendRows = useMemo(() => [...trendRows].sort((left, right) => {
+  const availableTrendTableDimensions = useMemo(
+    () => CHART_GROUPS.filter((dimension) =>
+      rows.some((row) => String(row[dimension.key] ?? (dimension.codeKey ? row[dimension.codeKey] : '') ?? '').trim()),
+    ),
+    [rows],
+  )
+  const activeTrendTableDimension = availableTrendTableDimensions.some(
+    (dimension) => dimension.key === trendTableDimension,
+  ) ? trendTableDimension : 'time'
+  const trendTableRows = useMemo(() => {
+    if (activeTrendTableDimension === 'time') return trendRows
+
+    const dimension = CHART_GROUPS.find((item) => item.key === activeTrendTableDimension)
+    if (!dimension) return trendRows
+
+    const grouped = new Map()
+    for (const row of filteredRows) {
+      const rawDescription = String(row[dimension.key] ?? '').trim()
+      const rawCode = dimension.codeKey ? String(row[dimension.codeKey] ?? '').trim() : ''
+      const masterCode = rawCode || rawDescription
+      const masterDescription = getInquiryMasterDescription(dimension.codeKey ?? dimension.key, masterCode)
+      const code = rawCode || (masterDescription ? rawDescription : '')
+      const sourceDescription = rawDescription && rawCode && rawDescription !== rawCode
+        ? rawDescription
+        : masterDescription || rawDescription
+      const description = datasetType === 'custom-quotation' &&
+        ['createdOn', 'quotationDate', 'validToDate'].includes(dimension.key) &&
+        /^\d{4}-\d{2}-\d{2}$/.test(sourceDescription)
+        ? formatDateLabel(sourceDescription)
+        : sourceDescription
+      const label = description && code && description !== code
+        ? `${description} (${code})`
+        : description || code || 'Unspecified'
+      const key = code || label
+      const point = grouped.get(key) ?? {
+        key,
+        label,
+        axisLabel: label,
+        CONFIGURATOR: { count: 0, inr: 0, convertedCount: 0 },
+        MANUAL: { count: 0, inr: 0, convertedCount: 0 },
+      }
+      const usage = row.usage === 'CONFIGURATOR' ? 'CONFIGURATOR' : 'MANUAL'
+      point[usage].count += 1
+      if (row.inr != null) {
+        point[usage].inr += row.inr
+        point[usage].convertedCount += 1
+      }
+      grouped.set(key, point)
+    }
+
+    return [...grouped.values()].sort((left, right) =>
+      left.label.localeCompare(right.label, undefined, { numeric: true, sensitivity: 'base' }),
+    )
+  }, [activeTrendTableDimension, datasetType, filteredRows, trendRows])
+  const sortedTrendRows = useMemo(() => [...trendTableRows].sort((left, right) => {
     const a = getTrendSortValue(left, trendSort.key)
     const b = getTrendSortValue(right, trendSort.key)
     const result = typeof a === 'number' && typeof b === 'number'
       ? a - b
       : String(a ?? '').localeCompare(String(b ?? ''), undefined, { numeric: true, sensitivity: 'base' })
     return result * (trendSort.direction === 'asc' ? 1 : -1)
-  }), [trendRows, trendSort])
+  }), [trendTableRows, trendSort])
+  const matchingTrendRows = useMemo(() => {
+    const query = trendTableSearch.trim().toLowerCase()
+    return query
+      ? sortedTrendRows.filter((point) => point.label.toLowerCase().includes(query))
+      : sortedTrendRows
+  }, [sortedTrendRows, trendTableSearch])
+  const visibleTrendRows = matchingTrendRows.slice(0, visibleTrendCount)
   const trendSeries = useMemo(() => groupBy !== 'trend' ? [] : [
     {
       key: 'CONFIGURATOR',
@@ -1243,6 +1890,27 @@ function AppShell() {
       }),
     },
   ], [groupBy, trendMetricMode, trendRows, trendUsageSelection])
+  const availableHeatmapDimensions = useMemo(() => {
+    const hasMaterial = rawDataColumns.some((column) =>
+      ['material', 'materialDescription'].includes(column.key),
+    )
+    return [
+      ...(hasMaterial ? [{ key: 'material', label: 'Material' }] : []),
+      ...CHART_GROUPS.filter((dimension) =>
+        !['material', 'materialDescription', 'usage'].includes(dimension.key) &&
+        rows.some((row) => String(row[dimension.key] ?? (dimension.codeKey ? row[dimension.codeKey] : '') ?? '').trim()),
+      ),
+    ]
+  }, [rawDataColumns, rows])
+  const activeHeatmapDimension = availableHeatmapDimensions.some(
+    (dimension) => dimension.key === heatmapDimension,
+  ) ? heatmapDimension : availableHeatmapDimensions[0]?.key ?? 'material'
+  const materialUsageHeatmap = useMemo(
+    () => groupBy === 'trend'
+      ? buildMaterialUsageHeatmap(filteredRows, rawDataRows, rawDataColumns, activeHeatmapDimension)
+      : null,
+    [activeHeatmapDimension, filteredRows, groupBy, rawDataColumns, rawDataRows],
+  )
   const trendInsights = useMemo(() => {
     if (groupBy !== 'trend') return {
       configShare: 0,
@@ -1355,6 +2023,10 @@ function AppShell() {
           imported.repeatedItemRows
             ? ` · ${formatCount(imported.repeatedItemRows)} repeated item row(s) excluded`
             : ''
+        }${
+          imported.invalidDateRows
+            ? ` · ${formatCount(imported.invalidDateRows)} row(s) with invalid dates excluded`
+            : ''
         }. Previous workbook replaced.`,
       )
       navigate('/reports')
@@ -1367,11 +2039,7 @@ function AppShell() {
   }
 
   function resetFilters() {
-    setSelections({
-      organizations: options.organizations,
-      usages: options.usages,
-      currencies: options.currencies,
-    })
+    setSelections(getWorkbookSelections({ datasetType, rows, summaryTables }))
     setDateFrom(bounds.min)
     setDateTo(bounds.max === bounds.min ? '' : bounds.max)
     setQuery('')
@@ -1380,9 +2048,9 @@ function AppShell() {
   }
 
   function downloadCsv() {
-    const rowsToExport = groupBy === 'trend' ? trendRows : reportSummary
+    const rowsToExport = groupBy === 'trend' ? trendTableRows : reportSummary
     const columns = groupBy === 'trend' ? [
-      ['Time bracket', (row) => row.label],
+      [activeTrendTableDimension === 'time' ? 'Time bracket' : (availableTrendTableDimensions.find(({ key }) => key === activeTrendTableDimension)?.label ?? 'Group'), (row) => row.label],
       ['Config quotations', (row) => row.CONFIGURATOR.count],
       ['Manual quotations', (row) => row.MANUAL.count],
       ['Config value (INR)', (row) => row.CONFIGURATOR.inr],
@@ -1400,14 +2068,15 @@ function AppShell() {
   }
 
   async function downloadExcel() {
-    const rowsToExport = groupBy === 'trend' ? trendRows : reportSummary
+    const rowsToExport = groupBy === 'trend' ? trendTableRows : reportSummary
     const columns = groupBy === 'trend' ? [
-      ['Time bracket', (row) => row.label],
+      [activeTrendTableDimension === 'time' ? 'Time bracket' : (availableTrendTableDimensions.find(({ key }) => key === activeTrendTableDimension)?.label ?? 'Group'), (row) => row.label],
       ['Config quotations', (row) => row.CONFIGURATOR.count],
       ['Manual quotations', (row) => row.MANUAL.count],
       ['Config value (INR)', (row) => row.CONFIGURATOR.inr],
       ['Manual value (INR)', (row) => row.MANUAL.inr],
     ] : QUOTATION_BREAKDOWN_COLUMNS
+    const { exportRowsToExcel } = await import('./lib/reportExport')
     await exportRowsToExcel(rowsToExport, columns, `${groupBy}-quotation-report`)
   }
 
@@ -1606,7 +2275,7 @@ function AppShell() {
                       <div className="workbook-requirement-list">
                         <p>
                           <b>Quotation reports</b>
-                          <span>Sales document · Sales Organization · Document Date · Document Currency · Net Value (Header) · Created By</span>
+                          <span>Sales document · Sales Organization · Document Date · Document Currency · Net Value (Header) · Created By, or QUOTATIONNUMBER · SALESORGANIZATION · CREATEDON · CURRENCY · HEADERNETVALUE · CREATEDBY</span>
                         </p>
                         <p>
                           <b>Procurement MIS</b>
@@ -1647,10 +2316,16 @@ function AppShell() {
                       </div>
                     </div>
                     <div className="report-card-grid">
-                      {REPORT_CARDS.map((report, index) => (
+                      {quotationReports.map((report, index) => (
+                        <Fragment key={report.id}>
+                        {report.custom && !quotationReports[index - 1]?.custom && (
+                          <div className="custom-report-section-heading">
+                            <h2>Custom quotation reports</h2>
+                            <p>Additional breakdowns built from this workbook’s custom quotation fields.</p>
+                          </div>
+                        )}
                         <button
                           className={`report-card report-card-${report.id}`}
-                          key={report.id}
                           onClick={() => {
                             setGroupBy(report.groupBy)
                             if (report.id === 'trend') setTrendInterval(null)
@@ -1677,7 +2352,7 @@ function AppShell() {
                           </span>
                           <span className="report-required-columns">
                             <strong>Required columns</strong>
-                            <span>{QUOTATION_REQUIRED_COLUMNS}</span>
+                            <span>{datasetType === 'custom-quotation' ? CUSTOM_QUOTATION_REQUIRED_COLUMNS : QUOTATION_REQUIRED_COLUMNS}</span>
                             <strong>Breakdown field</strong>
                             <span>{REPORT_DIMENSION_COLUMNS[report.groupBy] ?? 'Quotation dimension'}</span>
                           </span>
@@ -1685,6 +2360,7 @@ function AppShell() {
                             Open report <Icon name="arrow" size={16} />
                           </span>
                         </button>
+                        </Fragment>
                       ))}
                     </div>
                     <p className="report-selection-note">
@@ -1721,7 +2397,7 @@ function AppShell() {
                     <ReportNavigation
                       activeId={groupBy}
                       onSelect={(item) => setGroupBy(item.id)}
-                      reports={REPORT_CARDS.map((report) => ({ id: report.groupBy, title: report.title }))}
+                      reports={quotationReports.map((report) => ({ id: report.groupBy, title: report.title }))}
                     />
                     <section className="page-heading">
               <div>
@@ -1753,9 +2429,14 @@ function AppShell() {
                         ? `Through ${formatDateLabel(dateTo)}`
                         : 'All available dates'}
                   </span>
-                  <span>Sales organization: {summarizeSelectedValues(selections.organizations, options.organizations)}</span>
-                  <span>{groupBy === 'trend' ? 'Compare usage: ' : 'Usage group: '}{summarizeSelectedValues(selections.usages, options.usages)}</span>
-                  <span>Currency: {summarizeSelectedValues(selections.currencies, options.currencies)}</span>
+                  {FILTERS.filter((filter) => options[filter.key]?.length > 0).map((filter) => (
+                    <span key={filter.key}>
+                      {filter.label}: {summarizeSelectedValues(selections[filter.key] ?? options[filter.key], options[filter.key])}
+                    </span>
+                  ))}
+                  {groupBy === 'trend' && (
+                    <span>Trend chart series: {trendUsageSelection.map((usage) => usage === 'CONFIGURATOR' ? 'Config' : 'Manual').join(', ') || 'None'}</span>
+                  )}
                   <span>
                     Outlier filter: {({
                       all: 'Include all values',
@@ -1780,19 +2461,24 @@ function AppShell() {
                 <ReportExportMenu
                   onExportCsv={downloadCsv}
                   onExportExcel={downloadExcel}
-                  onExportHtml={() => exportReportsToHtml({
+                  onExportHtml={async () => {
+                    const { exportReportsToHtml } = await import('./lib/reportExport')
+                    return exportReportsToHtml({
                     title: groupBy === 'trend' ? 'Quotation trend analysis' : quotationReportTitle(groupBy),
                     subtitle: `${fileInfo?.name || 'Quotation workbook'} · ${filteredRows.length.toLocaleString('en-IN')} quotations matching the current filters.`,
                     fileName: 'quotation-report',
                     dashboard: {
                       reportTitle: groupBy === 'trend' ? 'Quotation trend analysis' : quotationReportTitle(groupBy),
                       category: 'Quotation analysis',
-                      number: REPORT_CARDS.findIndex((item) => item.groupBy === groupBy) + 1,
+                      number: quotationReports.findIndex((item) => item.groupBy === groupBy) + 1,
                       filters: [
                         `Date range: ${dateFrom ? `${formatDateLabel(dateFrom)}${dateTo ? ` — ${formatDateLabel(dateTo)}` : ' (single day)'}` : dateTo ? `Through ${formatDateLabel(dateTo)}` : 'All available dates'}`,
-                        `Sales organization: ${summarizeSelectedValues(selections.organizations, options.organizations)}`,
-                        `${groupBy === 'trend' ? 'Compare usage' : 'Usage group'}: ${groupBy === 'trend' ? trendUsageSelection.map((usage) => usage === 'CONFIGURATOR' ? 'Config' : 'Manual').join(', ') || 'None' : summarizeSelectedValues(selections.usages, options.usages)}`,
-                        `Currency: ${summarizeSelectedValues(selections.currencies, options.currencies)}`,
+                        ...FILTERS.filter((filter) => options[filter.key]?.length > 0).map((filter) =>
+                          `${filter.label}: ${summarizeSelectedValues(selections[filter.key] ?? options[filter.key], options[filter.key])}`,
+                        ),
+                        ...(groupBy === 'trend' ? [
+                          `Trend chart series: ${trendUsageSelection.map((usage) => usage === 'CONFIGURATOR' ? 'Config' : 'Manual').join(', ') || 'None'}`,
+                        ] : []),
                         `Outlier filter: ${{ all: 'Include all values', zero: 'Exclude zero-value quotations', iqr: 'Exclude 1.5 IQR outliers', mad: 'Exclude Modified Z-Score (MAD) outliers', percentile: `Percentile range (${percentileTail}%–${100 - percentileTail}%)` }[outlierFilter]}`,
                       ],
                       kpis: [
@@ -1832,18 +2518,26 @@ function AppShell() {
                           ...(dominantValueGroup ? [`Highest converted value: ${dominantValueGroup.label} at ${formatMoney(dominantValueGroup.inr, 'INR')}.`] : []),
                         ],
                       decisionHelpers: quotationDecisionHelpers,
-                      tableTitle: groupBy === 'trend' ? 'Quotation trend by time bracket' : `${quotationReportTitle(groupBy)} breakdown`,
+                      tableTitle: 'Quotation trend',
                       tableDescription: groupBy === 'trend'
-                        ? `${trendRows.length.toLocaleString('en-IN')} ${trendIntervalLabel.toLowerCase()} brackets · Config and Manual compared side by side`
+                        ? `${trendTableRows.length.toLocaleString('en-IN')} ${activeTrendTableDimension === 'time' ? trendIntervalLabel.toLowerCase() + ' brackets' : 'groups'} · Config and Manual compared side by side`
                         : `${reportSummary.length.toLocaleString('en-IN')} ${CHART_GROUPS.find((group) => group.key === groupBy)?.label.toLowerCase() ?? 'report'} groups · values include converted INR only.`,
-                      rows: groupBy === 'trend' ? trendRows : reportSummary,
+                      rows: groupBy === 'trend' ? trendTableRows : reportSummary,
                       snapshot: {
                         type: 'quotations',
                         rows,
                         selections,
+                        filterFields: Object.fromEntries(FILTERS.map((filter) => [filter.key, filter.rowKey])),
+                        filterLabels: Object.fromEntries(FILTERS.map((filter) => [filter.key, filter.label])),
                         dateFrom,
                         dateTo,
                         groupBy,
+                        trendTableDimension: activeTrendTableDimension,
+                        tableDimensions: availableTrendTableDimensions.map(({ key, label, codeKey }) => ({
+                          key,
+                          label,
+                          ...(codeKey ? { codeKey } : {}),
+                        })),
                         outlierFilter,
                         percentileTail,
                         trendInterval: activeTrendInterval,
@@ -1852,7 +2546,7 @@ function AppShell() {
                         options,
                       },
                       columns: groupBy === 'trend' ? [
-                        { label: 'Time bracket', getValue: (row) => row.label },
+                        { label: activeTrendTableDimension === 'time' ? 'Time bracket' : CHART_GROUPS.find((item) => item.key === activeTrendTableDimension)?.label ?? 'Group', getValue: (row) => row.label },
                         { label: 'Config quotations', getValue: (row) => formatCount(row.CONFIGURATOR.count) },
                         { label: 'Manual quotations', getValue: (row) => formatCount(row.MANUAL.count) },
                         { label: 'Config value (INR)', getValue: (row) => row.CONFIGURATOR.convertedCount ? formatMoney(row.CONFIGURATOR.inr, 'INR') : '—' },
@@ -1864,7 +2558,8 @@ function AppShell() {
                       rowLink: groupBy === 'trend' ? null : (row) => `${window.location.origin}/dashboard?groupBy=${encodeURIComponent(groupBy)}#${encodeURIComponent(row.label || '')}`,
                       metrics: [],
                     },
-                  })}
+                    })
+                  }}
                   onPreview={() => setIsPrintPreviewOpen(true)}
                 />
                 <button
@@ -1879,14 +2574,20 @@ function AppShell() {
             </section>
 
             <section aria-label="Presentation filters" className="presentation-filters">
-              <MultiSelect
-                label="Sales Organization"
-                onChange={(values) =>
-                  setSelections((current) => ({ ...current, organizations: values }))
-                }
-                options={options.organizations}
-                selected={selections.organizations}
-              />
+              {MASTER_FILTERS.filter(
+                (filter) => datasetType !== 'procurement' && options[filter.key]?.length,
+              ).map((filter) => (
+                <MultiSelect
+                  key={filter.key}
+                  label={filter.label}
+                  onChange={(values) =>
+                    setSelections((current) => ({ ...current, [filter.key]: values }))
+                  }
+                  options={options[filter.key]}
+                  selected={selections[filter.key] ?? options[filter.key]}
+                  formatOption={(value) => getMasterFilterLabel(filter.masterField, value)}
+                />
+              ))}
               <label className="outlier-filter">
                 <span>Outlier filter</span>
                 <select
@@ -1956,7 +2657,9 @@ function AppShell() {
                     />
                   </span>
                 </label>
-                {FILTERS.filter((filter) => groupBy !== 'trend' || filter.key !== 'usages').map((filter) => (
+                {FILTERS.filter(
+                  (filter) => datasetType !== 'procurement' && options[filter.key]?.length,
+                ).map((filter) => (
                   <MultiSelect
                     key={filter.key}
                     label={filter.label}
@@ -1964,12 +2667,17 @@ function AppShell() {
                       setSelections((current) => ({ ...current, [filter.key]: values }))
                     }
                     options={options[filter.key]}
-                    selected={selections[filter.key]}
+                    selected={selections[filter.key] ?? options[filter.key]}
+                    formatOption={
+                      filter.masterField
+                        ? (value) => getMasterFilterLabel(filter.masterField, value)
+                        : undefined
+                    }
                   />
                 ))}
                 {groupBy === 'trend' && (
                   <MultiSelect
-                    label="Compare usage"
+                    label="Trend chart series"
                     onChange={(values) => setTrendUsageSelection(values)}
                     options={['CONFIGURATOR', 'MANUAL'].filter((usage) => options.usages.includes(usage))}
                     selected={trendUsageSelection.filter((usage) => options.usages.includes(usage))}
@@ -2109,6 +2817,12 @@ function AppShell() {
                     />
                   </div>
                 </section>
+                <MaterialUsageHeatmap
+                  data={materialUsageHeatmap}
+                  dimensionKey={activeHeatmapDimension}
+                  dimensions={availableHeatmapDimensions}
+                  onDimensionChange={setHeatmapDimension}
+                />
                 <section className="trend-insights-grid" aria-label="Config and Manual insights">
                   <article className="panel trend-insight-card"><span>Config share of quotations</span><strong>{trendInsights.configShare.toFixed(1)}%</strong><small>{formatCount(trendInsights.config.count)} Config · {formatCount(trendInsights.manual.count)} Manual</small></article>
                   <article className="panel trend-insight-card"><span>Config share of converted value</span><strong>{trendInsights.valueShare == null ? '—' : `${trendInsights.valueShare.toFixed(1)}%`}</strong><small>{trendInsights.config.convertedCount ? formatMoney(trendInsights.config.inr, 'INR') : 'No Config conversions'} · {trendInsights.manual.convertedCount ? formatMoney(trendInsights.manual.inr, 'INR') : 'No Manual conversions'}</small></article>
@@ -2116,13 +2830,53 @@ function AppShell() {
                 </section>
                 <section className="panel table-panel trend-table-panel">
                   <div className="table-heading">
-                    <div><h2>Trend data</h2><p>One row per {trendIntervalLabel.toLowerCase()} bracket</p></div>
-                    <span className="result-pill">{formatCount(trendRows.length)} brackets</span>
+                    <div>
+                      <h2>Trend data</h2>
+                      <p>{activeTrendTableDimension === 'time'
+                        ? `One row per ${trendIntervalLabel.toLowerCase()} bracket`
+                        : `One row per ${CHART_GROUPS.find((item) => item.key === activeTrendTableDimension)?.label.toLowerCase() ?? 'selected field'}`}</p>
+                    </div>
+                    <div className="table-tools">
+                      <label className="trend-table-dimension">
+                        <span>Group table by</span>
+                        <select
+                          aria-label="Group trend table by"
+                          onChange={(event) => {
+                            setTrendTableDimension(event.target.value)
+                            setTrendTableSearch('')
+                            setVisibleTrendCount(100)
+                            setTrendSort({ key: 'key', direction: 'asc' })
+                          }}
+                          value={activeTrendTableDimension}
+                        >
+                          <option value="time">Time bracket</option>
+                          {availableTrendTableDimensions.map((dimension) => (
+                            <option key={dimension.key} value={dimension.key}>{dimension.label}</option>
+                          ))}
+                        </select>
+                      </label>
+                      <label className="summary-key-search">
+                        <span className="sr-only">Search trend table groups</span>
+                        <input
+                          aria-label="Search trend table groups"
+                          onChange={(event) => {
+                            setTrendTableSearch(event.target.value)
+                            setVisibleTrendCount(100)
+                          }}
+                          placeholder="Search groups"
+                          type="search"
+                          value={trendTableSearch}
+                        />
+                      </label>
+                      <span className="result-pill">
+                        {formatCount(matchingTrendRows.length)} {activeTrendTableDimension === 'time' ? 'brackets' : 'groups'}
+                      </span>
+                    </div>
                   </div>
                   <div className="table-scroll">
                     <table>
                       <thead><tr>{[
-                        ['key', 'Time bracket', false],
+                        ['key', activeTrendTableDimension === 'time' ? 'Time bracket' : CHART_GROUPS.find((item) => item.key === activeTrendTableDimension)?.label ?? 'Group', false],
                         ['configCount', 'Config quotations', true],
                         ['manualCount', 'Manual quotations', true],
                         ['configValue', 'Config value (INR)', true],
@@ -2133,17 +2887,30 @@ function AppShell() {
                         </button>
                       </th>)}</tr></thead>
                       <tbody>
-                        {sortedTrendRows.map((point) => <tr key={point.key}><td>{point.label}</td><td className="align-right">{formatCount(point.CONFIGURATOR.count)}</td><td className="align-right">{formatCount(point.MANUAL.count)}</td><td className="align-right">{point.CONFIGURATOR.convertedCount ? formatMoney(point.CONFIGURATOR.inr, 'INR') : '—'}</td><td className="align-right">{point.MANUAL.convertedCount ? formatMoney(point.MANUAL.inr, 'INR') : '—'}</td></tr>)}
-                        {!trendRows.length && <tr><td className="empty-table" colSpan="5">No dated quotations match these filters.</td></tr>}
+                        {visibleTrendRows.map((point) => <tr key={point.key}><td>{point.label}</td><td className="align-right">{formatCount(point.CONFIGURATOR.count)}</td><td className="align-right">{formatCount(point.MANUAL.count)}</td><td className="align-right">{point.CONFIGURATOR.convertedCount ? formatMoney(point.CONFIGURATOR.inr, 'INR') : '—'}</td><td className="align-right">{point.MANUAL.convertedCount ? formatMoney(point.MANUAL.inr, 'INR') : '—'}</td></tr>)}
+                        {!matchingTrendRows.length && <tr><td className="empty-table" colSpan="5">No quotations match these filters.</td></tr>}
                       </tbody>
                     </table>
                   </div>
-                  <div className="table-footer"><span><i className="footer-dot" /> Date brackets use the selected calendar interval</span><span>{formatCount(filteredRows.length)} quotations in view</span></div>
+                  {visibleTrendRows.length < matchingTrendRows.length && (
+                    <div className="table-more">
+                      <span>Showing {formatCount(visibleTrendRows.length)} of {formatCount(matchingTrendRows.length)} groups</span>
+                      <button className="button button-outline" onClick={() => setVisibleTrendCount((count) => count + 100)} type="button">Show 100 more</button>
+                    </div>
+                  )}
+                  <div className="table-footer">
+                    <span><i className="footer-dot" />
+                      {activeTrendTableDimension === 'time'
+                        ? 'Date brackets use the selected calendar interval'
+                        : 'Each quotation is counted once in its selected field group'}
+                    </span>
+                    <span>{formatCount(filteredRows.length)} quotations in view</span>
+                  </div>
                 </section>
               </>
             ) : <section className="charts-section">
               <div className="section-heading">
-                <div><h2>{REPORT_CARDS.find((report) => report.groupBy === groupBy)?.title ?? 'Quotation report'}</h2><p>{REPORT_CARDS.find((report) => report.groupBy === groupBy)?.description ?? 'Quotation volume and converted value for the selected indicator'}</p></div>
+                <div><h2>{quotationReports.find((report) => report.groupBy === groupBy)?.title ?? 'Quotation report'}</h2><p>{quotationReports.find((report) => report.groupBy === groupBy)?.description ?? 'Quotation volume and converted value for the selected indicator'}</p></div>
               </div>
               <div className="chart-grid" aria-busy="false" aria-live="polite">
                 <PieChart
@@ -2230,7 +2997,7 @@ function AppShell() {
                       activeId={groupBy}
                       onSelect={(item) => setGroupBy(item.id)}
                       placement="bottom"
-                      reports={REPORT_CARDS.map((report) => ({ id: report.groupBy, title: report.title }))}
+                      reports={quotationReports.map((report) => ({ id: report.groupBy, title: report.title }))}
                     />
                   </>
                 ) : (

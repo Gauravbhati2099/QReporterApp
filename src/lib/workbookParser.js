@@ -1,5 +1,9 @@
 import * as XLSX from 'xlsx'
-import { buildQuotationSummaryTables } from './reportData'
+import {
+  buildQuotationSummaryTables,
+  getMostFrequentValue,
+  isValidCustomDate,
+} from './reportData'
 import {
   getProcurementField,
   getProcurementRowDate,
@@ -86,6 +90,15 @@ const REQUIRED_COLUMNS = {
   date: ['documentdate', 'Document Date'],
 }
 
+const CUSTOM_QUOTATION_COLUMNS = {
+  document: ['quotationnumber', 'QUOTATIONNUMBER'],
+  createdBy: ['createdby', 'CREATEDBY'],
+  salesOrganization: ['salesorganization', 'SALESORGANIZATION'],
+  currency: ['currency', 'CURRENCY'],
+  amount: ['headernetvalue', 'HEADERNETVALUE'],
+  date: ['createdon', 'CREATEDON'],
+}
+
 const QUOTATION_DETAIL_FIELDS = [
   ['customerReferenceHeader', ['customerreferenceheader', 'Customer Reference (Header)']],
   ['soldToPartyName', ['soldtopartyname', 'Sold-To Party Name']],
@@ -123,6 +136,58 @@ const QUOTATION_DETAIL_FIELDS = [
   ['distributionChannelName', ['distributionchannelname', 'Distribution Channel Name']],
   ['divisionName', ['divisionname', 'Division Name']],
   ['salesDocumentTypeDescription', ['salesdocumenttypedescription', 'Sales Document Type Description']],
+]
+
+const CUSTOM_QUOTATION_DETAIL_FIELDS = [
+  ['createdOn', ['createdon', 'CREATEDON']],
+  ['documentDate', ['documentdate', 'DOCUMENTDATE']],
+  ['quotationDate', ['quotationdate', 'QUOTATIONDATE']],
+  ['customerCode', ['customercode', 'CUSTOMERCODE']],
+  ['soldToPartyName', ['customercode', 'CUSTOMERCODE']],
+  ['documentCategory', ['documentcategory', 'DOCUMENTCATEGORY']],
+  ['usageType', ['usagetype', 'Usage']],
+  ['quotationStatus', ['quotationstatus', 'QUOTATIONSTATUS']],
+  ['priceListType', ['pricelisttype', 'PRICELISTTYPE']],
+  ['region', ['region', 'REGION']],
+  ['customerGroup', ['customergroup', 'CUSTOMERGROUP']],
+  ['productGroup', ['productgroup', 'PRODUCTGROUP']],
+  ['salesDocumentItem', ['itemnumber', 'ITEMNUMBER']],
+  ['material', ['materialcode', 'MATERIALCODE']],
+  ['orderQuantityItem', ['orderquantity', 'ORDERQUANTITY']],
+  ['salesUnit', ['salesunit', 'SALESUNIT']],
+  ['netPrice', ['netprice', 'NETPRICE']],
+  ['netValueItem', ['itemnetvalue', 'ITEMNETVALUE']],
+  ['plant', ['plant', 'PLANT']],
+  ['storageLocation', ['storagelocation', 'STORAGELOCATION']],
+  ['validToDate', ['validuntil', 'VALIDUNTIL']],
+  ['overallStatusDescription', ['quotationstatus', 'QUOTATIONSTATUS']],
+]
+
+const DATE_DETAIL_FIELDS = new Set(['createdOn', 'documentDate', 'quotationDate', 'validToDate'])
+const AMOUNT_DETAIL_FIELDS = new Set(['netPrice', 'netValueItem', 'orderQuantityItem'])
+const CUSTOM_QUOTATION_HEADER_FIELDS = [
+  'customerCode',
+  'soldToPartyName',
+  'documentCategory',
+  'usageType',
+  'quotationStatus',
+  'overallStatusDescription',
+  'priceListType',
+  'region',
+  'customerGroup',
+  'deliveryBlock',
+  'billingBlock',
+]
+const CUSTOM_ITEM_DETAIL_FIELDS = [
+  'salesDocumentItem',
+  'material',
+  'materialDescription',
+  'orderQuantityItem',
+  'salesUnit',
+  'netPrice',
+  'netValueItem',
+  'plant',
+  'storageLocation',
 ]
 
 const CONSISTENCY_FIELDS = [
@@ -164,7 +229,7 @@ function formatDate(year, month, day) {
   return `${year.toString().padStart(4, '0')}-${month.toString().padStart(2, '0')}-${day.toString().padStart(2, '0')}`
 }
 
-function parseDate(value, date1904 = false) {
+function parseDate(value, date1904 = false, dayFirst = false) {
   if (value instanceof Date && !Number.isNaN(value.getTime())) {
     return formatDate(value.getUTCFullYear(), value.getUTCMonth() + 1, value.getUTCDate())
   }
@@ -175,6 +240,10 @@ function parseDate(value, date1904 = false) {
   }
 
   const text = asText(value)
+  const dayFirstDate = dayFirst && text.match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{4})$/)
+  if (dayFirstDate) {
+    return formatDate(Number(dayFirstDate[3]), Number(dayFirstDate[2]), Number(dayFirstDate[1]))
+  }
   const isoDate = text.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/)
   if (isoDate) {
     return formatDate(Number(isoDate[1]), Number(isoDate[2]), Number(isoDate[3]))
@@ -186,8 +255,8 @@ function parseDate(value, date1904 = false) {
     : formatDate(parsed.getFullYear(), parsed.getMonth() + 1, parsed.getDate())
 }
 
-function findHeaderRow(matrix) {
-  const requiredNames = Object.values(REQUIRED_COLUMNS).map(([normalized]) => normalized)
+function findHeaderRow(matrix, requiredColumns = REQUIRED_COLUMNS) {
+  const requiredNames = Object.values(requiredColumns).map(([normalized]) => normalized)
   return matrix.findIndex(
     (row, index) =>
       index < 30 &&
@@ -195,11 +264,11 @@ function findHeaderRow(matrix) {
   )
 }
 
-function buildColumnPositions(headers) {
+function buildColumnPositions(headers, requiredColumns = REQUIRED_COLUMNS, detailFields = QUOTATION_DETAIL_FIELDS) {
   const positions = {}
   const missing = []
 
-  for (const [field, [normalized, label]] of Object.entries(REQUIRED_COLUMNS)) {
+  for (const [field, [normalized, label]] of Object.entries(requiredColumns)) {
     const position = headers.findIndex((header) => normalizeHeader(header) === normalized)
     if (position < 0) {
       missing.push(label)
@@ -208,8 +277,10 @@ function buildColumnPositions(headers) {
     }
   }
 
-  for (const [field, [normalized]] of QUOTATION_DETAIL_FIELDS) {
-    const position = headers.findIndex((header) => normalizeHeader(header) === normalized)
+  for (const [field, aliases] of detailFields) {
+    const position = headers.findIndex((header) =>
+      aliases.some((alias) => normalizeHeader(header) === normalizeHeader(alias)),
+    )
     if (position >= 0) positions[field] = position
   }
 
@@ -219,10 +290,21 @@ function buildColumnPositions(headers) {
   return positions
 }
 
-function parseRows(matrix, sheet, headerIndex, positions, sourceColumns, date1904) {
+function parseRows(
+  matrix,
+  sheet,
+  headerIndex,
+  positions,
+  sourceColumns,
+  date1904,
+  dayFirstDates = false,
+  customQuotation = false,
+) {
   const records = new Map()
+  const productGroupsByDocument = new Map()
   const sourceRows = []
   let validSourceRows = 0
+  let invalidDateRows = 0
 
   for (let index = headerIndex + 1; index < matrix.length; index += 1) {
     const cells = matrix[index] ?? []
@@ -245,7 +327,18 @@ function parseRows(matrix, sheet, headerIndex, positions, sourceColumns, date190
     const createdBy = asText(value('createdBy'))
     const currency = asText(value('currency')).toUpperCase()
     const amount = parseAmount(value('amount'))
-    const date = parseDate(value('date'), date1904)
+    const date = parseDate(value('date'), date1904, dayFirstDates)
+
+    const hasInvalidCustomDate = customQuotation && [...DATE_DETAIL_FIELDS].some((field) => {
+      const columnIndex = positions[field]
+      if (columnIndex == null || !asText(cells[columnIndex])) return false
+      return !isValidCustomDate(parseDate(cells[columnIndex], date1904, dayFirstDates))
+    })
+
+    if (customQuotation && (!isValidCustomDate(date) || hasInvalidCustomDate)) {
+      invalidDateRows += 1
+      continue
+    }
 
     if (!salesOrganization || !Number.isFinite(amount) || !date || !currency) {
       throw new Error(
@@ -264,9 +357,28 @@ function parseRows(matrix, sheet, headerIndex, positions, sourceColumns, date190
       inr: EXCHANGE_RATES[currency] == null ? null : amount * EXCHANGE_RATES[currency],
     }
     const itemRecord = { ...record }
-    for (const [field] of QUOTATION_DETAIL_FIELDS) {
+    for (const [field] of [...QUOTATION_DETAIL_FIELDS, ...CUSTOM_QUOTATION_DETAIL_FIELDS]) {
       const columnIndex = positions[field]
-      if (columnIndex != null) itemRecord[field] = asText(cells[columnIndex])
+      if (columnIndex == null) continue
+      const cellValue = cells[columnIndex]
+      if (DATE_DETAIL_FIELDS.has(field)) {
+        itemRecord[field] = parseDate(cellValue, date1904, dayFirstDates)
+      } else if (AMOUNT_DETAIL_FIELDS.has(field) && asText(cellValue)) {
+        itemRecord[field] = parseAmount(cellValue)
+      } else {
+        itemRecord[field] = asText(
+          customQuotation ? sourceValues[columnIndex] : cellValue,
+        )
+      }
+    }
+    if (customQuotation) {
+      const productGroup = asText(itemRecord.productGroup)
+      if (productGroup) {
+        const values = productGroupsByDocument.get(document) ?? []
+        values.push(productGroup)
+        productGroupsByDocument.set(document, values)
+      }
+      itemRecord.productGroup = getMostFrequentValue(productGroupsByDocument.get(document) ?? [])
     }
     const sourceRow = {
       document,
@@ -291,6 +403,21 @@ function parseRows(matrix, sheet, headerIndex, positions, sourceColumns, date190
           `Conflicting ${label} values were found for Sales document ${document}.`,
         )
       }
+      if (customQuotation) {
+        for (const field of CUSTOM_QUOTATION_HEADER_FIELDS) {
+          if (!asText(previous[field]) && asText(itemRecord[field])) {
+            previous[field] = itemRecord[field]
+          }
+        }
+        for (const field of CUSTOM_ITEM_DETAIL_FIELDS) {
+          const value = asText(itemRecord[field])
+          if (!value) continue
+          const values = new Set(asText(previous[field]).split(' · ').filter(Boolean))
+          values.add(value)
+          previous[field] = [...values].join(' · ')
+        }
+        if (itemRecord.productGroup) previous.productGroup = itemRecord.productGroup
+      }
     } else {
       records.set(document, { ...record, ...itemRecord })
     }
@@ -298,6 +425,11 @@ function parseRows(matrix, sheet, headerIndex, positions, sourceColumns, date190
   }
 
   if (!records.size) {
+    if (customQuotation && invalidDateRows) {
+      throw new Error(
+        `No custom quotation rows have valid dates. ${invalidDateRows} row(s) with missing or invalid dates were excluded.`,
+      )
+    }
     throw new Error('No valid quotation rows were found below the column headers.')
   }
 
@@ -305,6 +437,7 @@ function parseRows(matrix, sheet, headerIndex, positions, sourceColumns, date190
     rows: [...records.values()],
     validSourceRows,
     repeatedItemRows: validSourceRows - records.size,
+    invalidDateRows,
     sourceRows,
   }
 }
@@ -344,7 +477,18 @@ export async function readQuotationWorkbook(file) {
     const cell = sheet[XLSX.utils.encode_cell({ r: row, c: column })]
     return cell?.w ?? cell?.v ?? ''
   }
-  const headerIndex = findHeaderRow(matrix)
+  let headerIndex = findHeaderRow(matrix)
+  let requiredColumns = REQUIRED_COLUMNS
+  let detailFields = QUOTATION_DETAIL_FIELDS
+  let datasetType = 'quotation'
+  if (headerIndex < 0) {
+    headerIndex = findHeaderRow(matrix, CUSTOM_QUOTATION_COLUMNS)
+    if (headerIndex >= 0) {
+      requiredColumns = CUSTOM_QUOTATION_COLUMNS
+      detailFields = [...QUOTATION_DETAIL_FIELDS, ...CUSTOM_QUOTATION_DETAIL_FIELDS]
+      datasetType = 'custom-quotation'
+    }
+  }
   if (headerIndex < 0) {
     const procurementHeaderIndex = matrix.findIndex(
       (row, index) => index < 30 && isProcurementHeaderRow(row),
@@ -412,13 +556,15 @@ export async function readQuotationWorkbook(file) {
     }
 
     throw new Error(
-      `Could not identify a supported workbook. Quotation reports require ${Object.values(REQUIRED_COLUMNS)
+      `Could not identify a supported workbook. Quotation reports require either ${Object.values(REQUIRED_COLUMNS)
+        .map(([, label]) => label)
+        .join(', ')} or ${Object.values(CUSTOM_QUOTATION_COLUMNS)
         .map(([, label]) => label)
         .join(', ')}. Procurement MIS requires Plant, Vendor (or Name), PO no., and PO Item No.; add PR, GRN, MIRO, GST, and payment columns for additional reports.`,
     )
   }
 
-  const positions = buildColumnPositions(matrix[headerIndex])
+  const positions = buildColumnPositions(matrix[headerIndex], requiredColumns, detailFields)
   const fieldByPosition = new Map(
     Object.entries(positions).map(([field, position]) => [position, field]),
   )
@@ -435,6 +581,8 @@ export async function readQuotationWorkbook(file) {
     positions,
     sourceColumns,
     date1904,
+    datasetType === 'custom-quotation',
+    datasetType === 'custom-quotation',
   )
 
   return {
@@ -444,6 +592,6 @@ export async function readQuotationWorkbook(file) {
     fileName: file.name,
     fileSize: file.size,
     sheetName,
-    datasetType: 'quotation',
+    datasetType,
   }
 }

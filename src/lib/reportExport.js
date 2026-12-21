@@ -51,6 +51,324 @@ function buildLiveSnapshotScript() {
     init()
   })()</script>`
 }
+
+function buildQuotationSnapshotScript() {
+  return `<script>(() => {
+    const data = JSON.parse(document.getElementById('snapshot-model').textContent);
+    const controls = document.getElementById('snapshot-controls');
+    const source = data.rows || [];
+    const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+    })[char]);
+    const count = value => Number(value || 0).toLocaleString('en-IN');
+    const money = value => '₹' + Number(value || 0).toLocaleString('en-IN', {
+      minimumFractionDigits: 2, maximumFractionDigits: 2,
+    });
+    const optionField = (label, key, values, selected, multiple = false, labels = {}) => {
+      const options = values.map(value => '<option value="' + escape(value) + '" ' +
+        ((multiple ? (selected || []).includes(value) : selected === value) ? 'selected' : '') +
+        '>' + escape(labels[value] ?? (value || 'Unspecified')) + '</option>').join('');
+      return '<label class="snapshot-filter"><span>' + escape(label) +
+        '</span><select data-live-filter="' + escape(key) + '" ' +
+        (multiple ? 'multiple' : '') + '>' +
+        (multiple ? '' : '<option value="">All</option>') + options + '</select></label>';
+    };
+    const chosen = input => input.multiple
+      ? [...input.selectedOptions].map(option => option.value)
+      : input.value;
+    const dateField = (label, id, value) =>
+      '<label class="snapshot-filter"><span>' + label +
+      '</span><input id="' + id + '" type="date" value="' + escape(value || '') + '"></label>';
+    const tableDimensions = data.tableDimensions || [];
+    const tableLabels = Object.fromEntries(tableDimensions.map(item => [item.key, item.label]));
+    let tableDimension = data.trendTableDimension || 'time';
+    let interval = data.trendInterval || 'week';
+    let metricMode = data.trendMetricMode || 'count';
+    let selectedSeries = data.trendUsageSelection || ['CONFIGURATOR', 'MANUAL'];
+    let page = 0;
+    let sort = { column: 0, direction: 1 };
+    const pageSize = 25;
+
+    function bucket(value, period) {
+      if (!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(String(value || ''))) return null;
+      const date = new Date(value + 'T00:00:00Z');
+      const year = date.getUTCFullYear();
+      const month = date.getUTCMonth() + 1;
+      if (period === 'week') {
+        date.setUTCDate(date.getUTCDate() - ((date.getUTCDay() + 6) % 7));
+        const key = date.toISOString().slice(0, 10);
+        return { key, label: 'Week of ' + key };
+      }
+      if (period === 'quarter') {
+        const quarter = Math.ceil(month / 3);
+        return { key: year + '-Q' + quarter, label: 'Q' + quarter + ' ' + year };
+      }
+      if (period === 'year') return { key: String(year), label: String(year) };
+      const key = year + '-' + String(month).padStart(2, '0');
+      return {
+        key,
+        label: date.toLocaleDateString('en-IN', {
+          month: 'short', year: 'numeric', timeZone: 'UTC',
+        }),
+      };
+    }
+
+    function filterRows() {
+      const values = Object.fromEntries(
+        [...controls.querySelectorAll('[data-live-filter]')]
+          .map(input => [input.dataset.liveFilter, chosen(input)]),
+      );
+      const from = document.getElementById('live-from').value;
+      const to = document.getElementById('live-to').value;
+      const end = to || from;
+      let rows = source.filter(row =>
+        Object.entries(data.filterFields || {}).every(([key, field]) =>
+          (values[key] || []).includes(String(row[field] ?? '').trim())) &&
+        (!from || row.date >= from) &&
+        (!end || row.date <= end));
+
+      const method = values.outlier?.[0] || 'all';
+      const tail = Math.min(49, Math.max(0, Number(document.getElementById('live-tail').value) || 0));
+      if (method === 'zero') return rows.filter(row => row.amount !== 0);
+      if (!['iqr', 'mad', 'percentile'].includes(method)) return rows;
+
+      const byCurrency = new Map();
+      rows.forEach(row => {
+        const current = byCurrency.get(row.currency) || [];
+        current.push(row);
+        byCurrency.set(row.currency, current);
+      });
+      const quantile = (values, probability) => {
+        const position = (values.length - 1) * probability;
+        const low = Math.floor(position);
+        const high = Math.ceil(position);
+        return values[low] + (values[high] - values[low]) * (position - low);
+      };
+      const excluded = new Set();
+      for (const currencyRows of byCurrency.values()) {
+        const amounts = currencyRows.map(row => row.amount).filter(Number.isFinite).sort((a, b) => a - b);
+        if (!amounts.length) continue;
+        if (method === 'percentile') {
+          currencyRows.forEach(row => {
+            if (row.amount < quantile(amounts, tail / 100) ||
+              row.amount > quantile(amounts, 1 - tail / 100)) excluded.add(row);
+          });
+        } else if (method === 'iqr') {
+          const first = quantile(amounts, 0.25);
+          const third = quantile(amounts, 0.75);
+          const spread = 1.5 * (third - first);
+          currencyRows.forEach(row => {
+            if (row.amount < first - spread || row.amount > third + spread) excluded.add(row);
+          });
+        } else {
+          const median = quantile(amounts, 0.5);
+          const deviations = amounts.map(value => Math.abs(value - median)).sort((a, b) => a - b);
+          const mad = quantile(deviations, 0.5);
+          if (mad) currencyRows.forEach(row => {
+            if (0.6745 * Math.abs(row.amount - median) / mad > 3.5) excluded.add(row);
+          });
+        }
+      }
+      return rows.filter(row => !excluded.has(row));
+    }
+
+    function groupedRows(rows, dimension = tableDimension) {
+      const groups = new Map();
+      rows.forEach(row => {
+        const time = dimension === 'time' ? bucket(row.date, interval) : null;
+        if (dimension === 'time' && !time) return;
+        const field = tableDimensions.find(item => item.key === dimension);
+        const value = time?.key ?? String(row[field?.key] || (field?.codeKey ? row[field.codeKey] : '') || '').trim();
+        const label = time?.label ?? (value || 'Unspecified');
+        const key = time?.key ?? (value || 'Unspecified');
+        const point = groups.get(key) || {
+          key, label, configCount: 0, manualCount: 0,
+          configValue: 0, manualValue: 0, configConverted: 0, manualConverted: 0,
+        };
+        if (row.usage === 'CONFIGURATOR') {
+          point.configCount += 1;
+          if (row.inr != null) {
+            point.configValue += row.inr;
+            point.configConverted += 1;
+          }
+        } else {
+          point.manualCount += 1;
+          if (row.inr != null) {
+            point.manualValue += row.inr;
+            point.manualConverted += 1;
+          }
+        }
+        groups.set(key, point);
+      });
+      return [...groups.values()];
+    }
+
+    function renderChart(rows) {
+      const points = groupedRows(rows, 'time').sort((a, b) => a.key.localeCompare(b.key));
+      const series = [
+        { key: 'CONFIGURATOR', label: 'Config', color: '#3455a6', count: 'configCount', value: 'configValue' },
+        { key: 'MANUAL', label: 'Manual', color: '#ba6037', count: 'manualCount', value: 'manualValue' },
+      ].filter(item => selectedSeries.includes(item.key));
+      const charts = [
+        { title: metricMode === 'percent' ? 'Config vs Manual quotation share' : 'Config vs Manual quotation count', field: 'count' },
+        { title: metricMode === 'percent' ? 'Config vs Manual converted value share' : 'Config vs Manual converted INR value', field: 'value' },
+      ];
+      const content = charts.map(chart => {
+        const totals = points.map(point => chart.field === 'count'
+          ? point.configCount + point.manualCount
+          : point.configValue + point.manualValue);
+        const max = metricMode === 'percent' ? 100 : Math.max(0, ...points.flatMap(point =>
+          series.map(item => point[item[chart.field]])));
+        const bars = series.flatMap(item => points.map(point => {
+          const total = chart.field === 'count'
+            ? point.configCount + point.manualCount
+            : point.configValue + point.manualValue;
+          const raw = point[item[chart.field]];
+          const value = metricMode === 'percent' ? (total ? raw / total * 100 : 0) : raw;
+          const label = metricMode === 'percent' ? value.toFixed(1) + '%' :
+            chart.field === 'count' ? count(value) : money(value);
+          return '<div class="bar-entry"><div class="bar-meta"><span>' +
+            escape(point.label + ' · ' + item.label) + '</span><b>' + label +
+            '</b></div><div class="bar-track"><span class="bar-fill" style="width:' +
+            (max ? Math.abs(value) / max * 100 : 0) + '%;background-color:' +
+            item.color + '"></span></div></div>';
+        })).join('');
+        return '<article class="panel chart-panel"><h3>' + chart.title +
+          '</h3><div class="bar-list">' + (bars || '<p>No data for this selection.</p>') +
+          '</div></article>';
+      }).join('');
+      document.getElementById('snapshot-chart-data').innerHTML =
+        '<h2>Quotation activity over time</h2><p>' + count(rows.length) +
+        ' filtered quotations · ' + count(points.length) + ' time brackets</p>' +
+        '<div class="chart-grid quotation-charts">' + content + '</div>';
+    }
+
+    function renderTable(rows) {
+      const points = groupedRows(rows);
+      const columns = [
+        { label: tableDimension === 'time' ? 'Time bracket' : tableLabels[tableDimension] || 'Group', key: 'label' },
+        { label: 'Config quotations', key: 'configCount' },
+        { label: 'Manual quotations', key: 'manualCount' },
+        { label: 'Config value (INR)', key: 'configValue' },
+        { label: 'Manual value (INR)', key: 'manualValue' },
+      ];
+      const query = document.getElementById('snapshot-search').value.trim().toLowerCase();
+      let matching = points.filter(point =>
+        !query || columns.some(column => String(point[column.key]).toLowerCase().includes(query)));
+      matching.sort((left, right) => {
+        const a = left[columns[sort.column].key];
+        const b = right[columns[sort.column].key];
+        const result = typeof a === 'number' && typeof b === 'number'
+          ? a - b
+          : String(a).localeCompare(String(b), undefined, { numeric: true, sensitivity: 'base' });
+        return result * sort.direction;
+      });
+      const pages = Math.max(1, Math.ceil(matching.length / pageSize));
+      page = Math.min(page, pages - 1);
+      const table = document.getElementById('snapshot-table');
+      table.tHead.innerHTML = '<tr>' + columns.map((column, index) =>
+        '<th><button class="sort-column" data-sort-column="' + index +
+        '" type="button">' + escape(column.label) + ' <span aria-hidden="true">↕</span></button></th>',
+      ).join('') + '</tr>';
+      table.tBodies[0].innerHTML = matching.slice(page * pageSize, (page + 1) * pageSize)
+        .map(point => '<tr>' + columns.map(column => {
+          const value = point[column.key];
+          const formatted = column.key === 'configValue' || column.key === 'manualValue'
+            ? money(value)
+            : typeof value === 'number' ? count(value) : value;
+          return '<td>' + escape(formatted) + '</td>';
+        }).join('') + '</tr>').join('') ||
+        '<tr><td class="empty-table" colspan="5">No quotations match these filters.</td></tr>';
+      document.getElementById('snapshot-result-count').textContent =
+        'Showing ' + count(matching.length) + ' matching groups';
+      document.getElementById('snapshot-page').textContent = 'Page ' + (page + 1) + ' of ' + pages;
+      document.getElementById('snapshot-previous').disabled = page === 0;
+      document.getElementById('snapshot-next').disabled = page + 1 >= pages;
+      table.querySelectorAll('[data-sort-column]').forEach(button =>
+        button.addEventListener('click', () => {
+          const column = Number(button.dataset.sortColumn);
+          sort = { column, direction: sort.column === column ? -sort.direction : 1 };
+          update();
+        }));
+    }
+
+    function update() {
+      const rows = filterRows();
+      const converted = rows.filter(row => row.inr != null);
+      const total = converted.reduce((sum, row) => sum + row.inr, 0);
+      const kpis = [
+        ['Quotations', count(rows.length), 'Unique SAP sales documents'],
+        ['Total value · INR', money(total), count(converted.length) + ' converted'],
+        ['Sales organizations', count(new Set(rows.map(row => row.salesOrganization)).size), 'Distinct organizations in selection'],
+      ];
+      document.getElementById('snapshot-kpis').innerHTML = kpis.map(card =>
+        '<article class="panel kpi"><span>' + escape(card[0]) + '</span><strong>' +
+        escape(card[1]) + '</strong><small>' + escape(card[2]) + '</small></article>',
+      ).join('');
+      const insights = document.querySelector('[data-insights-list]');
+      insights.innerHTML = '<li>' + count(rows.length) + ' quotations match the active trend filters.</li>' +
+        '<li>' + count(converted.length) + ' quotations contribute to converted INR values.</li>';
+      renderChart(rows);
+      renderTable(rows);
+    }
+
+    function init() {
+      const filters = Object.entries(data.options || {})
+        .filter(([, values]) => Array.isArray(values) && values.length)
+        .map(([key, values]) => optionField(
+          (data.filterLabels || {})[key] || key,
+          key,
+          values,
+          (data.selections || {})[key] || [],
+          true,
+        )).join('');
+      const tableOptions = [
+        { key: 'time', label: 'Time bracket' },
+        ...tableDimensions,
+      ];
+      controls.innerHTML = filters +
+        optionField('Group trend table by', 'tableGrouping', tableOptions.map(item => item.key),
+          tableDimension, false, Object.fromEntries(tableOptions.map(item => [item.key, item.label]))) +
+        optionField('Time bracket', 'interval', ['week', 'month', 'quarter', 'year'], interval) +
+        optionField('Trend measure', 'trendMeasure', ['count', 'percent'], metricMode) +
+        optionField('Trend chart series', 'series', ['CONFIGURATOR', 'MANUAL'], selectedSeries, true,
+          { CONFIGURATOR: 'Config', MANUAL: 'Manual' }) +
+        dateField('From', 'live-from', data.dateFrom) + dateField('To', 'live-to', data.dateTo) +
+        optionField('Outlier rule', 'outlier', ['all', 'zero', 'iqr', 'mad', 'percentile'], data.outlierFilter) +
+        '<label class="snapshot-filter"><span>Percentile tail</span><input id="live-tail" type="number" min="0" max="49" value="' +
+        Number(data.percentileTail || 0) + '"></label>';
+      controls.querySelectorAll('select,input').forEach(input => {
+        input.addEventListener('change', () => {
+          if (input.dataset.liveFilter === 'tableGrouping') tableDimension = input.value;
+          if (input.dataset.liveFilter === 'interval') interval = input.value;
+          if (input.dataset.liveFilter === 'trendMeasure') metricMode = input.value;
+          if (input.dataset.liveFilter === 'series') selectedSeries = chosen(input);
+          page = 0;
+          update();
+        });
+        input.addEventListener('input', () => {
+          page = 0;
+          update();
+        });
+      });
+      document.getElementById('snapshot-search').addEventListener('input', () => {
+        page = 0;
+        update();
+      });
+      document.getElementById('snapshot-previous').addEventListener('click', () => {
+        page -= 1;
+        update();
+      });
+      document.getElementById('snapshot-next').addEventListener('click', () => {
+        page += 1;
+        update();
+      });
+      update();
+    }
+
+    init();
+  })()</script>`;
+}
 export function exportReportsToHtml({ title, subtitle, sections, fileName, dashboard }) {
   if (dashboard) {
     if (!Array.isArray(dashboard.rows) || !Array.isArray(dashboard.columns)) {
@@ -219,7 +537,11 @@ export function exportReportsToHtml({ title, subtitle, sections, fileName, dashb
     const snapshotJson = dashboard.snapshot
       ? JSON.stringify(dashboard.snapshot).replaceAll('<', '\\u003c').replaceAll('>', '\\u003e').replaceAll('&', '\\u0026').replaceAll('\u2028', '\\u2028').replaceAll('\u2029', '\\u2029')
       : ''
-    const liveSnapshotScript = dashboard.snapshot ? buildLiveSnapshotScript() : ''
+    const liveSnapshotScript = dashboard.snapshot
+      ? dashboard.snapshot.type === 'quotations'
+        ? buildQuotationSnapshotScript()
+        : buildLiveSnapshotScript()
+      : ''
     const dashboardMetrics = dashboard.metrics ?? []
     const analytics = dashboardMetrics.length ? `<div class="analytics">${dashboardMetrics.map(([label, value]) => `<div><span>${esc(label)}</span><strong>${esc(value)}</strong></div>`).join('')}</div>` : ''
     const decisionHelpers = (dashboard.decisionHelpers ?? []).map((helper) => `<li>${esc(helper)}</li>`).join('')

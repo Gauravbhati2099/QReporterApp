@@ -8,7 +8,6 @@ import {
 } from './lib/procurementReports'
 import { formatCount } from './lib/reportData'
 import { getChartColor } from './lib/chartColors'
-import { exportReportsToHtml, exportRowsToExcel } from './lib/reportExport'
 import ReportExportMenu from './ReportExportMenu'
 import ReportInsightsSummary from './ReportInsightsSummary'
 import ReportNavigation from './ReportNavigation'
@@ -1131,6 +1130,7 @@ export function ProcurementReportDashboard({ report, reportList, summaryTables, 
         column.field,
       ),
     ])
+    const { exportRowsToExcel } = await import('./lib/reportExport')
     await exportRowsToExcel(orderedRows, exportColumns, report.id)
   }
 
@@ -1174,7 +1174,9 @@ export function ProcurementReportDashboard({ report, reportList, summaryTables, 
           <ReportExportMenu
             onExportCsv={() => exportRows(orderedRows, displayColumns, report)}
             onExportExcel={exportExcel}
-            onExportHtml={() => exportReportsToHtml({
+            onExportHtml={async () => {
+              const { exportReportsToHtml } = await import('./lib/reportExport')
+              return exportReportsToHtml({
               title: report.title,
               subtitle: `${report.description} · ${fileName || 'Procurement data'}. Includes all rows matching the active report filters.`,
               fileName: report.id,
@@ -1290,7 +1292,8 @@ export function ProcurementReportDashboard({ report, reportList, summaryTables, 
                       ['Average clearing time', settlement.averageClearingDays == null ? '—' : `${settlement.averageClearingDays.toFixed(1)} days`],
                     ] : []),
               },
-            })}
+              })
+            }}
             onPreview={onPreviewPrint}
           />
         </div>

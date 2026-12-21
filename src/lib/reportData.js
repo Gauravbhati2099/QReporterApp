@@ -10,6 +10,32 @@ export function getDateBounds(rows) {
   return { min, max }
 }
 
+export function isValidCustomDate(value) {
+  const date = String(value ?? '')
+  const year = Number(date.slice(0, 4))
+  return /^\d{4}-\d{2}-\d{2}$/.test(date) && year >= 1900 && year <= 2100
+}
+
+export function getMostFrequentValue(values) {
+  const counts = new Map()
+  let mostFrequent = ''
+  let highestCount = 0
+
+  for (const rawValue of values) {
+    const value = String(rawValue ?? '').trim()
+    if (!value) continue
+
+    const count = (counts.get(value) ?? 0) + 1
+    counts.set(value, count)
+    if (count > highestCount) {
+      mostFrequent = value
+      highestCount = count
+    }
+  }
+
+  return mostFrequent
+}
+
 export function getSummary(rows) {
   const groups = new Map()
   for (const row of rows) {
