@@ -90,6 +90,78 @@ summary:focus-visible {
   min-height: 100vh;
 }
 
+#root * {
+  border-radius: 6px !important;
+}
+
+#root button:not(.trend-chart-backdrop) {
+  border-radius: 8px !important;
+}
+
+#root button.theme-switch {
+  border-radius: 10px !important;
+}
+
+#root .theme-switch-track {
+  border-radius: 999px !important;
+}
+
+#root .theme-switch-track > span {
+  border-radius: 50% !important;
+}
+
+#root .panel,
+#root .page-heading,
+#root .upload-card {
+  border-radius: 12px !important;
+}
+
+#root .filter-controls,
+#root .filter-controls > *,
+#root .chevron,
+#root .trend-chart-backdrop {
+  border-radius: 0 !important;
+}
+
+html {
+  scrollbar-color: var(--border-strong) var(--page);
+  scrollbar-width: thin;
+}
+
+html::-webkit-scrollbar,
+#root *::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+html::-webkit-scrollbar-track {
+  background: var(--page);
+}
+
+html::-webkit-scrollbar-thumb,
+#root *::-webkit-scrollbar-thumb {
+  border: 2px solid var(--surface-soft);
+  background-color: var(--border-strong);
+}
+
+#root * {
+  scrollbar-color: var(--border-strong) var(--surface-soft);
+  scrollbar-width: thin;
+}
+
+html:has(.app-shell.theme-dark) {
+  scrollbar-color: #4a453d #161513;
+}
+
+html:has(.app-shell.theme-dark)::-webkit-scrollbar-track {
+  background: #161513;
+}
+
+html:has(.app-shell.theme-dark)::-webkit-scrollbar-thumb {
+  border-color: #161513;
+  background-color: #4a453d;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

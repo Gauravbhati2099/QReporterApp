@@ -1,18 +1,10 @@
 import * as XLSX from 'xlsx'
 import {
   buildQuotationSummaryTables,
-  getMostFrequentValue,
   isValidCustomDate,
-} from './reportData'
-import {
-  getProcurementField,
-  getProcurementRowDate,
-  isProcurementHeaderRow,
-  buildProcurementSummaryTables,
-  normalizeProcurementCell,
-} from './procurementReports'
-
+} from './reportData.js'
 export const CONFIGURATOR_ID = '12MM102101'
+export const PARSED_RESULT_CACHE_VERSION = 1
 
 
 export const EXCHANGE_RATES = Object.freeze({
@@ -164,7 +156,9 @@ const CUSTOM_QUOTATION_DETAIL_FIELDS = [
 ]
 
 const DATE_DETAIL_FIELDS = new Set(['createdOn', 'documentDate', 'quotationDate', 'validToDate'])
+const DATE_DETAIL_FIELD_LIST = [...DATE_DETAIL_FIELDS]
 const AMOUNT_DETAIL_FIELDS = new Set(['netPrice', 'netValueItem', 'orderQuantityItem'])
+const ALL_DETAIL_FIELDS = [...QUOTATION_DETAIL_FIELDS, ...CUSTOM_QUOTATION_DETAIL_FIELDS]
 const CUSTOM_QUOTATION_HEADER_FIELDS = [
   'customerCode',
   'soldToPartyName',
@@ -305,14 +299,15 @@ function parseRows(
   const sourceRows = []
   let validSourceRows = 0
   let invalidDateRows = 0
+  const sourceColumnLetters = sourceColumns.map((_, column) => XLSX.utils.encode_col(column))
 
   for (let index = headerIndex + 1; index < matrix.length; index += 1) {
     const cells = matrix[index] ?? []
     const value = (field) => cells[positions[field]]
     const document = asText(value('document'))
     const rowNumber = index + 1
-    const sourceValues = sourceColumns.map((_, column) => {
-      const cell = sheet[XLSX.utils.encode_cell({ r: index, c: column })]
+    const sourceValues = sourceColumnLetters.map((column) => {
+      const cell = sheet[`${column}${rowNumber}`]
       return String(cell?.w ?? cell?.v ?? '')
     })
 
@@ -329,7 +324,7 @@ function parseRows(
     const amount = parseAmount(value('amount'))
     const date = parseDate(value('date'), date1904, dayFirstDates)
 
-    const hasInvalidCustomDate = customQuotation && [...DATE_DETAIL_FIELDS].some((field) => {
+    const hasInvalidCustomDate = customQuotation && DATE_DETAIL_FIELD_LIST.some((field) => {
       const columnIndex = positions[field]
       if (columnIndex == null || !asText(cells[columnIndex])) return false
       return !isValidCustomDate(parseDate(cells[columnIndex], date1904, dayFirstDates))
@@ -357,7 +352,7 @@ function parseRows(
       inr: EXCHANGE_RATES[currency] == null ? null : amount * EXCHANGE_RATES[currency],
     }
     const itemRecord = { ...record }
-    for (const [field] of [...QUOTATION_DETAIL_FIELDS, ...CUSTOM_QUOTATION_DETAIL_FIELDS]) {
+    for (const [field] of ALL_DETAIL_FIELDS) {
       const columnIndex = positions[field]
       if (columnIndex == null) continue
       const cellValue = cells[columnIndex]
@@ -374,11 +369,20 @@ function parseRows(
     if (customQuotation) {
       const productGroup = asText(itemRecord.productGroup)
       if (productGroup) {
-        const values = productGroupsByDocument.get(document) ?? []
-        values.push(productGroup)
-        productGroupsByDocument.set(document, values)
+        const stats = productGroupsByDocument.get(document) ?? {
+          counts: new Map(),
+          mostFrequent: '',
+          highestCount: 0,
+        }
+        const count = (stats.counts.get(productGroup) ?? 0) + 1
+        stats.counts.set(productGroup, count)
+        if (count > stats.highestCount) {
+          stats.mostFrequent = productGroup
+          stats.highestCount = count
+        }
+        productGroupsByDocument.set(document, stats)
       }
-      itemRecord.productGroup = getMostFrequentValue(productGroupsByDocument.get(document) ?? [])
+      itemRecord.productGroup = productGroupsByDocument.get(document)?.mostFrequent ?? ''
     }
     const sourceRow = {
       document,
@@ -490,77 +494,12 @@ export async function readQuotationWorkbook(file) {
     }
   }
   if (headerIndex < 0) {
-    const procurementHeaderIndex = matrix.findIndex(
-      (row, index) => index < 30 && isProcurementHeaderRow(row),
-    )
-    if (procurementHeaderIndex >= 0) {
-      const sourceHeaders = matrix[procurementHeaderIndex] ?? []
-      const displayHeaders = sourceHeaders.map((_, column) => getDisplayValue(procurementHeaderIndex, column))
-      const sourceColumns = sourceHeaders.map((header, index) => ({
-        key: `source-${index}`,
-        field: getProcurementField(header),
-        label: asText(displayHeaders[index] ?? header) || `Column ${index + 1}`,
-        sourceIndex: index,
-      }))
-      const rows = []
-
-      for (let index = procurementHeaderIndex + 1; index < matrix.length; index += 1) {
-        const cells = matrix[index] ?? []
-        const sourceValues = sourceColumns.map((_, column) => String(getDisplayValue(index, column) ?? ''))
-        if (!sourceValues.some((value) => value.trim())) continue
-
-        const row = { rowNumber: index + 1, sourceValues }
-        for (const column of sourceColumns) {
-          if (!column.field) continue
-          const value = normalizeProcurementCell(
-            column.field,
-            cells[column.sourceIndex],
-            date1904,
-          )
-          if (value !== '' && (row[column.field] == null || row[column.field] === '')) {
-            row[column.field] = value
-          }
-        }
-        row.vendorName ||= row.miroVendorName || ''
-        row.gstin ||= row.miroGstin || ''
-        row.pan ||= row.miroPan || ''
-        row.salesOrganization = String(row.plant ?? '')
-        row.document = String(row.poNumber ?? row.prNumber ?? row.grnNumber ?? row.rowNumber)
-        row.usage = String(row.materialGroup ?? 'Procurement')
-        row.currency = String(row.currency || row.conversionCurrency || 'INR')
-        row.date = getProcurementRowDate(row)
-        row.amount = Number(row.poTotal ?? row.grnValue ?? row.miroValue) || 0
-        row.inr = null
-        rows.push(row)
-      }
-
-      if (!rows.length) {
-        throw new Error('No procurement records were found below the column headers.')
-      }
-
-      return {
-        rows,
-        validSourceRows: rows.length,
-        repeatedItemRows: 0,
-        sourceRows: rows,
-        summaryTables: buildProcurementSummaryTables(
-          rows,
-          new Set(sourceColumns.map((column) => column.field).filter(Boolean)),
-        ),
-        sourceColumns,
-        datasetType: 'procurement',
-        fileName: file.name,
-        fileSize: file.size,
-        sheetName,
-      }
-    }
-
     throw new Error(
-      `Could not identify a supported workbook. Quotation reports require either ${Object.values(REQUIRED_COLUMNS)
+      `Could not identify a supported quotation workbook. Trend analysis requires either ${Object.values(REQUIRED_COLUMNS)
         .map(([, label]) => label)
         .join(', ')} or ${Object.values(CUSTOM_QUOTATION_COLUMNS)
         .map(([, label]) => label)
-        .join(', ')}. Procurement MIS requires Plant, Vendor (or Name), PO no., and PO Item No.; add PR, GRN, MIRO, GST, and payment columns for additional reports.`,
+        .join(', ')}.`,
     )
   }
 

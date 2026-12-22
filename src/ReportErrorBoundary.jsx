@@ -20,14 +20,14 @@ export default class ReportErrorBoundary extends Component {
         <div className="eyebrow"><span className="eyebrow-line" /> REPORT ERROR</div>
         <h1 id="report-error-title">This report could not be opened</h1>
         <p>
-          An unexpected error occurred while displaying this report. Return to the report library and try opening it again.
+          An unexpected error occurred while displaying Trend Analysis. Return to the report and try again.
         </p>
         <details>
           <summary>Error details</summary>
           <pre>{error.message}</pre>
         </details>
         <button className="button button-primary" onClick={this.props.onBack} type="button">
-          ← Back to reports
+          ← Back to Trend Analysis
         </button>
       </section>
     )

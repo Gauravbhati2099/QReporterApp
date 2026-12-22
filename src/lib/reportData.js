@@ -10,10 +10,52 @@ export function getDateBounds(rows) {
   return { min, max }
 }
 
+export function getDateSpanDays(rows) {
+  let min = ''
+  let max = ''
+  for (const row of rows) {
+    const date = String(row.date ?? '')
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) continue
+    if (!min || date < min) min = date
+    if (!max || date > max) max = date
+  }
+  if (!min) return 0
+
+  const start = Date.parse(`${min}T00:00:00Z`)
+  const end = Date.parse(`${max}T00:00:00Z`)
+  return Number.isFinite(start) && Number.isFinite(end)
+    ? Math.floor((end - start) / 86_400_000) + 1
+    : 0
+}
+
 export function isValidCustomDate(value) {
   const date = String(value ?? '')
   const year = Number(date.slice(0, 4))
   return /^\d{4}-\d{2}-\d{2}$/.test(date) && year >= 1900 && year <= 2100
+}
+
+export function parseDateFilterValue(value) {
+  const input = String(value ?? '').trim()
+  const compact = input.match(/^(\d{2})(\d{2})(\d{4})$/)
+  const separated = input.match(/^(\d{2})[./-](\d{2})[./-](\d{4})$/)
+  const match = compact ?? separated
+  if (!match) return null
+
+  const [, dayText, monthText, yearText] = match
+  const day = Number(dayText)
+  const month = Number(monthText)
+  const year = Number(yearText)
+  if (year < 1900 || year > 2100 || month < 1 || month > 12) return null
+  const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate()
+  if (day < 1 || day > daysInMonth) return null
+
+  return `${yearText}-${monthText}-${dayText}`
+}
+
+export function formatDateFilterValue(value) {
+  const date = String(value ?? '')
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return ''
+  return `${date.slice(8, 10)}/${date.slice(5, 7)}/${date.slice(0, 4)}`
 }
 
 export function getMostFrequentValue(values) {
@@ -61,14 +103,38 @@ export function getSummary(rows) {
 
 export function buildQuotationSummaryTables(rows) {
   const summary = getSummary(rows)
+  const optionFields = [
+    ['organizations', 'salesOrganization', true],
+    ['usages', 'usage', false],
+    ['currencies', 'currency', false],
+    ['salesDocumentType', 'salesDocumentType', true],
+    ['salesGroup', 'salesGroup', true],
+    ['salesDistrict', 'salesDistrict', true],
+    ['priceListType', 'priceListType', true],
+    ['customerGroup', 'customerGroup', true],
+    ['usageType', 'usageType', true],
+    ['region', 'region', true],
+    ['productGroup', 'productGroup', true],
+  ]
+  const optionSets = new Map(optionFields.map(([key]) => [key, new Set()]))
+  for (const row of rows) {
+    for (const [key, field] of optionFields) {
+      optionSets.get(key).add(String(row[field] ?? '').trim())
+    }
+  }
+
   return {
     quotations: summary,
     dateBounds: getDateBounds(rows),
-    options: {
-      organizations: [...new Set(rows.map((row) => row.salesOrganization))].sort((a, b) => a.localeCompare(b, undefined, { numeric: true })),
-      usages: [...new Set(rows.map((row) => row.usage))].sort(),
-      currencies: [...new Set(rows.map((row) => row.currency))].sort(),
-    },
+    options: Object.fromEntries(optionFields.map(([key, , numeric]) => {
+      const values = [...optionSets.get(key)]
+      const sortedValues = values.some(Boolean)
+        ? values.sort(numeric
+          ? (left, right) => left.localeCompare(right, undefined, { numeric: true })
+          : undefined)
+        : []
+      return [key, sortedValues]
+    })),
     outliers: {
       iqr: [...getOutlierRows(rows)].map((row) => row.document),
       mad: [...getModifiedZScoreOutlierRows(rows)].map((row) => row.document),

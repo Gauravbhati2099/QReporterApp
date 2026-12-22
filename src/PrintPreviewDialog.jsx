@@ -41,6 +41,49 @@ const PREVIEW_STYLES = `
     height: 742px;
     overflow: hidden;
     background: #fff;
+    color-scheme: light;
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+  .print-data-table {
+    margin: 0;
+    padding: 14px;
+    color: #111 !important;
+    background: #fff !important;
+    box-shadow: none !important;
+  }
+  .print-data-table h2 {
+    margin: 0 0 4px;
+    color: #111;
+    font: 700 16px/1.3 sans-serif;
+  }
+  .print-data-table p {
+    margin: 0 0 10px;
+    color: #555;
+    font: 11px/1.4 sans-serif;
+  }
+  .print-data-table table {
+    width: 100%;
+    border-collapse: collapse;
+    table-layout: auto;
+    font: 9px/1.35 sans-serif;
+  }
+  .print-data-table th,
+  .print-data-table td {
+    padding: 4px 5px;
+    border: 1px solid #d5d8dd;
+    color: #111;
+    text-align: left;
+    vertical-align: top;
+    overflow-wrap: anywhere;
+  }
+  .print-data-table th {
+    background: #f0f2f5;
+    font-weight: 700;
+  }
+  .print-data-table tfoot td {
+    background: #f7f8fa;
+    font-weight: 700;
   }
   .print-preview-scaled-shell {
     width: 1275px !important;
@@ -48,6 +91,19 @@ const PREVIEW_STYLES = `
     transform-origin: top left;
   }
   .app-shell, .app-shell.theme-dark {
+    color-scheme: light !important;
+    --ui-canvas: #f7f4ee !important;
+    --ui-card: #fdfbf7 !important;
+    --ui-card-soft: #efe9df !important;
+    --ui-border: #e7e1d7 !important;
+    --ui-accent: #914a2d !important;
+    --ui-accent-strong: #743a24 !important;
+    --ui-accent-ink: #fdfbf7 !important;
+    --ui-accent-text: #743a24 !important;
+    --ui-accent-soft: #efe9df !important;
+    --chart-accent: #3455a6 !important;
+    --chart-secondary: #ba6037 !important;
+    --ui-shadow: 0 8px 24px rgba(31, 27, 22, 0.06) !important;
     --page: #fff;
     --surface: #fff;
     --surface-soft: #f3f4f6;
@@ -56,6 +112,12 @@ const PREVIEW_STYLES = `
     --muted: #555;
     --border: #d3d5d8;
     --border-strong: #aeb2b8;
+    --blue: #914a2d;
+    --blue-dark: #743a24;
+    --green: #526b55;
+    --purple: #776b5a;
+    --red: #b42318;
+    --shadow: var(--ui-shadow);
     width: 100% !important;
     min-height: 0 !important;
     padding: 0 !important;
@@ -70,9 +132,8 @@ const PREVIEW_STYLES = `
     padding: 0 !important;
     background: #fff !important;
   }
-  .topbar, .app-footer, .heading-actions, .procurement-detail-back,
-  .procurement-filter-panel, .procurement-pagination,
-  .filter-panel, .table-panel, .procurement-table-panel, .theme-menu,
+  .topbar, .app-footer, .heading-actions,
+  .filter-panel, .table-panel, .theme-menu,
   .local-badge, .chart-controls {
     display: none !important;
   }
@@ -85,13 +146,11 @@ const PREVIEW_STYLES = `
     min-height: 0 !important;
     padding: 0 !important;
   }
-  .app-shell.is-presenting .kpi-grid,
-  .app-shell.is-presenting .procurement-kpi-grid {
+  .app-shell.is-presenting .kpi-grid {
     gap: 12px !important;
     margin: 12px 0 18px !important;
   }
-  .app-shell.is-presenting .kpi-card,
-  .app-shell.is-presenting .procurement-kpi {
+  .app-shell.is-presenting .kpi-card {
     min-height: 0 !important;
     padding: 14px !important;
   }
@@ -125,22 +184,10 @@ const PREVIEW_STYLES = `
     min-height: 0 !important;
     height: auto !important;
   }
-  .app-shell.is-presenting .procurement-chart-grid .chart-panel {
-    padding: 14px !important;
-  }
   .panel, .chart-panel {
     color: #111 !important;
     background: #fff !important;
     box-shadow: none !important;
-  }
-  .procurement-report-detail > section,
-  .procurement-report-header {
-    margin-bottom: 12px;
-  }
-  .procurement-report-detail {
-    display: block !important;
-    gap: 0 !important;
-    padding-bottom: 0 !important;
   }
   @media print {
     html, body {
@@ -179,7 +226,7 @@ function getPrintUnits(contentRoot, previewDocument) {
       }
 
       const heading = element.querySelector('.section-heading')
-      const chartGrid = element.querySelector('.chart-grid, .procurement-chart-grid')
+      const chartGrid = element.querySelector('.trend-chart-grid, .chart-grid')
       const charts = chartGrid ? [...chartGrid.children] : []
       return [
         ...(heading ? [{ element: heading, type: 'normal' }] : []),
@@ -192,7 +239,86 @@ function getPrintUnits(contentRoot, previewDocument) {
     })
 }
 
-export default function PrintPreviewDialog({ open, onClose }) {
+function getLightShellClassName(sourceShell) {
+  return [...sourceShell.classList]
+    .filter((className) => className !== 'theme-dark')
+    .join(' ')
+}
+
+function getTablePrintUnits(tables, previewDocument, measureWorkspace, contentHeight) {
+  const units = []
+
+  for (const table of tables) {
+    const sourceRows = table.rows.length ? table.rows : [null]
+    let start = 0
+    let rowLimit = table.sheetName === 'Usage Heatmap' ? 8 : 18
+    let pageIndex = 0
+
+    while (start < sourceRows.length) {
+      const rows = sourceRows.slice(start, start + rowLimit)
+      const page = previewDocument.createElement('section')
+      page.className = 'panel print-data-table'
+      const heading = previewDocument.createElement('h2')
+      heading.textContent = `${table.title}${pageIndex ? ' (continued)' : ''}`
+      page.appendChild(heading)
+      if (table.description && pageIndex === 0) {
+        const description = previewDocument.createElement('p')
+        description.textContent = table.description
+        page.appendChild(description)
+      }
+
+      const outputTable = previewDocument.createElement('table')
+      const head = outputTable.createTHead()
+      const headerRow = head.insertRow()
+      for (const column of table.columns) {
+        const cell = previewDocument.createElement('th')
+        cell.textContent = column.label
+        headerRow.appendChild(cell)
+      }
+      const body = outputTable.createTBody()
+      for (const row of rows) {
+        const outputRow = body.insertRow()
+        if (!row) {
+          const cell = outputRow.insertCell()
+          cell.colSpan = table.columns.length
+          cell.textContent = 'No rows match the active filters.'
+          continue
+        }
+        for (const column of table.columns) {
+          const cell = outputRow.insertCell()
+          const value = column.getValue(row)
+          cell.textContent = String(column.format ? column.format(value, row) : value ?? '')
+        }
+      }
+      if (start + rows.length >= sourceRows.length && table.footerRow) {
+        const foot = outputTable.createTFoot()
+        const footerRow = foot.insertRow()
+        for (const column of table.columns) {
+          const cell = footerRow.insertCell()
+          const value = column.getValue(table.footerRow)
+          cell.textContent = String(column.format ? column.format(value, table.footerRow) : value ?? '')
+        }
+      }
+      page.appendChild(outputTable)
+      measureWorkspace.appendChild(page)
+      const pageHeight = page.getBoundingClientRect().height
+      page.remove()
+
+      if (pageHeight > contentHeight && rowLimit > 1) {
+        rowLimit = Math.max(1, Math.floor(rowLimit / 2))
+        continue
+      }
+
+      units.push({ element: page, type: 'normal' })
+      start += rows.length
+      pageIndex += 1
+    }
+  }
+
+  return units
+}
+
+export default function PrintPreviewDialog({ open, onClose, tables = [] }) {
   const frameRef = useRef(null)
   const closeButtonRef = useRef(null)
   const previousFocusRef = useRef(null)
@@ -258,7 +384,8 @@ export default function PrintPreviewDialog({ open, onClose }) {
           measurement.className = 'print-preview-measure'
           measurement.style.cssText = 'position:absolute;left:-100000px;top:0;width:1071px;visibility:hidden;'
           const measureShell = previewDocument.createElement('div')
-          measureShell.className = sourceShell.className
+          const lightShellClassName = getLightShellClassName(sourceShell)
+          measureShell.className = lightShellClassName
           measureShell.classList.add('is-presenting')
           measureShell.classList.add('print-preview-scaled-shell')
           const measureWorkspace = sourceWorkspace.cloneNode(true)
@@ -269,10 +396,11 @@ export default function PrintPreviewDialog({ open, onClose }) {
           await new Promise((resolve) => previewDocument.defaultView.requestAnimationFrame(resolve))
           if (cancelled) return
 
-          const reportDetail = measureWorkspace.querySelector('.procurement-report-detail')
-          const contentRoot = reportDetail ?? measureWorkspace
-          const printUnits = getPrintUnits(contentRoot, previewDocument)
           const contentHeight = 742
+          const printUnits = [
+            ...getPrintUnits(measureWorkspace, previewDocument),
+            ...getTablePrintUnits(tables, previewDocument, measureWorkspace, contentHeight),
+          ]
           const pages = [[]]
           let currentHeight = 0
 
@@ -302,17 +430,12 @@ export default function PrintPreviewDialog({ open, onClose }) {
             const pageContent = previewDocument.createElement('div')
             pageContent.className = 'print-preview-page-content'
             const pageShell = previewDocument.createElement('div')
-            pageShell.className = sourceShell.className
+            pageShell.className = lightShellClassName
             pageShell.classList.add('is-presenting')
             pageShell.classList.add('print-preview-scaled-shell')
             const pageWorkspace = sourceWorkspace.cloneNode(false)
             pageShell.appendChild(pageWorkspace)
-            let pageRoot = pageWorkspace
-            if (reportDetail) {
-              const pageDetail = reportDetail.cloneNode(false)
-              pageWorkspace.appendChild(pageDetail)
-              pageRoot = pageDetail
-            }
+            const pageRoot = pageWorkspace
 
             blocks.forEach((unit) => {
               if (unit.type !== 'chart-row') {
@@ -364,7 +487,7 @@ export default function PrintPreviewDialog({ open, onClose }) {
       window.removeEventListener('keydown', closeOnEscape)
       previousFocusRef.current?.focus?.()
     }
-  }, [open, onClose])
+  }, [open, onClose, tables])
 
   if (!open) return null
 

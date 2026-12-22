@@ -2,6 +2,7 @@ const CACHE_NAME = '__CACHE_NAME__'
 const PRECACHE_URLS = /*__PRECACHE_URLS__*/ []
 const CACHE_PREFIX = 'qreport-shell-'
 const APP_SHELL_URL = `${self.registration.scope}index.html`
+const CACHE_PROMISE = caches.open(CACHE_NAME)
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -32,7 +33,7 @@ self.addEventListener('fetch', (event) => {
   if (!requestUrl.href.startsWith(self.registration.scope)) return
 
   event.respondWith(
-    caches.open(CACHE_NAME).then(async (cache) => {
+    CACHE_PROMISE.then(async (cache) => {
       if (request.mode === 'navigate') {
         try {
           const response = await fetch(request)

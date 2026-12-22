@@ -1,31 +1,28 @@
-import { Fragment, memo, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import {
   BrowserRouter,
-  NavLink,
   Navigate,
   Route,
   Routes,
   useLocation,
   useNavigate,
-  useParams,
 } from 'react-router-dom'
 import {
   buildQuotationSummaryTables,
   formatCount,
+  formatDateFilterValue,
   formatDateLabel,
   formatMoney,
   getDateBounds,
+  getDateSpanDays,
   getMostFrequentValue,
   getModifiedZScoreOutlierRows,
   getOutlierRows,
   getPercentileBounds,
   isValidCustomDate,
+  parseDateFilterValue,
 } from './lib/reportData'
 import { getInquiryMasterDescription } from './lib/inquiryMaster'
-import {
-  getAvailableProcurementReports,
-  PROCUREMENT_REPORTS,
-} from './lib/procurementReports'
 import { readWorkbookInWorker } from './lib/workbookClient'
 import {
   clearWorkbookData,
@@ -36,15 +33,10 @@ import {
 } from './lib/workbookStorage'
 import { getChartColor } from './lib/chartColors'
 import { useAppStore } from './store/useAppStore'
-import {
-  ProcurementReportCatalog,
-  ProcurementReportDashboard,
-} from './ProcurementReports'
 import PrintPreviewDialog from './PrintPreviewDialog'
 import ReportErrorBoundary from './ReportErrorBoundary'
 import ReportExportMenu from './ReportExportMenu'
 import ReportInsightsSummary from './ReportInsightsSummary'
-import ReportNavigation from './ReportNavigation'
 import './App.css'
 
 const MASTER_FILTERS = [
@@ -79,74 +71,9 @@ const FILTERS = [
   ...MASTER_FILTERS.slice(1),
 ]
 
-function ProcurementReportRoute({ reports, columns, fileName, summaryTables, isPresenting, navigate, onPreviewPrint, onTogglePresentation }) {
-  const { reportId } = useParams()
-  const fields = new Set(columns.map((column) => column.field).filter(Boolean))
-  const availableReports = getAvailableProcurementReports(reports, fields)
-  const report = availableReports.find((item) => item.id === reportId)
-
-  if (!report) {
-    const knownReport = reports.find((item) => item.id === reportId)
-    return (
-      <section className="panel procurement-report-unavailable">
-        <div className="eyebrow"><span className="eyebrow-line" /> Procurement report</div>
-        <h1>{knownReport?.title ?? 'Report unavailable'}</h1>
-        <p>
-          {knownReport
-            ? 'This workbook is missing one or more fields required to build this report. Return to the report library to see which reports are supported.'
-            : 'This report link is invalid or no longer available.'}
-        </p>
-        <button className="button button-primary" onClick={() => navigate('/reports')} type="button">Back to reports</button>
-      </section>
-    )
-  }
-
-  return (
-    <ProcurementReportDashboard
-      columns={columns}
-      fileName={fileName}
-      isPresenting={isPresenting}
-      navigate={navigate}
-      onPreviewPrint={onPreviewPrint}
-      onTogglePresentation={onTogglePresentation}
-      report={report}
-      reportList={availableReports}
-      summaryTables={summaryTables}
-    />
-  )
-}
-
-const PREPROCESSING_STEPS = [
-  {
-    id: 'header-validation',
-    label: 'Validate column mapping',
-    description: 'Confirm the workbook contains the required SAP columns before analysis.',
-  },
-  {
-    id: 'data-normalization',
-    label: 'Normalize values',
-    description: 'Clean date strings, currency text, and amount values into report-friendly formats.',
-  },
-  {
-    id: 'duplicate-check',
-    label: 'Remove duplicate or conflicting rows',
-    description: 'Deduplicate repeated sales documents and block conflicting record values.',
-  },
-  {
-    id: 'currency-conversion',
-    label: 'Convert to INR',
-    description: 'Apply the configured INR conversion rates for value comparisons and KPI totals.',
-  },
-  {
-    id: 'outlier-filter',
-    label: 'Detect outliers',
-    description: 'Flag values outside IQR, MAD, or percentile ranges for review.',
-  },
-  {
-    id: 'report-aggregation',
-    label: 'Build summary tables',
-    description: 'Group sales data by organization, usage, and currency for the final report.',
-  },
+const WORKBOOK_FILTERS = [
+  ...FILTERS,
+  { key: 'currencies', rowKey: 'currency' },
 ]
 
 const CHART_GROUPS = [
@@ -184,274 +111,14 @@ const CHART_GROUPS = [
   { key: 'validToDate', label: 'Valid until' },
 ]
 
-const REPORT_CARDS = [
-  {
-    id: 'overview',
-    title: 'Sales organization performance',
-    description: 'Compare quotation volume and converted value by organization name and SAP code.',
-    groupBy: 'salesOrganizationName',
-    icon: 'chart',
-  },
-  {
-    id: 'customer',
-    title: 'Customer performance',
-    description: 'Rank customers by quotation volume and converted INR value.',
-    groupBy: 'soldToPartyName',
-    icon: 'file',
-  },
-  {
-    id: 'sales-district',
-    title: 'Sales district',
-    description: 'Compare quotations by district description and SAP district code, with Config and Manual value splits.',
-    groupBy: 'salesDistrictName',
-    icon: 'chart',
-    customUnsupported: true,
-  },
-  {
-    id: 'distribution-channel',
-    title: 'Distribution channel',
-    description: 'Compare quotations by channel description and SAP channel code, with Config and Manual value splits.',
-    groupBy: 'distributionChannelName',
-    icon: 'chart',
-  },
-  {
-    id: 'sales-office',
-    title: 'Sales office',
-    description: 'Compare quotation volume and converted INR value across sales offices.',
-    groupBy: 'salesOffice',
-    icon: 'chart',
-  },
-  {
-    id: 'sales-group',
-    title: 'Sales group',
-    description: 'Compare quotation volume and converted INR value by responsible sales group.',
-    groupBy: 'salesGroup',
-    icon: 'chart',
-  },
-  {
-    id: 'material',
-    title: 'Material analysis',
-    description: 'Compare quotations by material description and SAP material code, including Config and Manual splits.',
-    groupBy: 'materialDescription',
-    icon: 'file',
-  },
-  {
-    id: 'plant',
-    title: 'Plant analysis',
-    description: 'Compare quoted work by supplying plant.',
-    groupBy: 'plant',
-    icon: 'chart',
-  },
-  {
-    id: 'division',
-    title: 'Division analysis',
-    description: 'Compare quotations by division description and SAP division code.',
-    groupBy: 'divisionName',
-    icon: 'chart',
-  },
-  {
-    id: 'document-type',
-    title: 'Document type',
-    description: 'Compare quotations by document type description and SAP type code.',
-    groupBy: 'salesDocumentTypeDescription',
-    icon: 'file',
-  },
-  {
-    id: 'status',
-    title: 'Quotation status',
-    description: 'Review quotation volume and converted INR value by status.',
-    groupBy: 'overallStatusDescription',
-    icon: 'check',
-    customUnsupported: true,
-  },
-  {
-    id: 'order-reason',
-    title: 'Order reason',
-    description: 'Compare quotation volume and converted INR value by order reason description and SAP code.',
-    groupBy: 'orderReasonDescription',
-    icon: 'file',
-    customUnsupported: true,
-  },
-  {
-    id: 'creator',
-    title: 'Created by',
-    description: 'Compare quotation volume and converted INR value by the SAP user who created each document.',
-    groupBy: 'createdBy',
-    icon: 'check',
-  },
-  {
-    id: 'usage',
-    title: 'Configurator vs Manual',
-    description: 'Compare quotation volume and converted INR value for Config and Manual quotations.',
-    groupBy: 'usage',
-    icon: 'check',
-  },
-  {
-    id: 'currency',
-    title: 'Currency analysis',
-    description: 'Compare quotation counts and original-currency totals, keeping different currencies separate.',
-    groupBy: 'currency',
-    icon: 'file',
-  },
-  {
-    id: 'trend',
-    title: 'Trend analysis',
-    description: 'Track Config and Manual quotation volume and converted INR value across selectable time periods.',
-    groupBy: 'trend',
-    icon: 'chart',
-  },
-  {
-    id: 'document-category',
-    title: 'Document category',
-    description: 'Review quotation volume and value by document category.',
-    groupBy: 'documentCategory',
-    icon: 'file',
-    custom: true,
-  },
-  {
-    id: 'usage-type',
-    title: 'Usage type',
-    description: 'Compare quotation volume and value by the source usage type.',
-    groupBy: 'usageType',
-    icon: 'chart',
-    custom: true,
-  },
-  {
-    id: 'quotation-status',
-    title: 'Quotation status',
-    description: 'Review quotation volume and value by quotation status.',
-    groupBy: 'quotationStatus',
-    icon: 'check',
-    custom: true,
-  },
-  {
-    id: 'region',
-    title: 'Region',
-    description: 'Compare quotation volume and value by region.',
-    groupBy: 'region',
-    icon: 'chart',
-    custom: true,
-  },
-  {
-    id: 'customer-group',
-    title: 'Customer group',
-    description: 'Compare quotation volume and value by customer group.',
-    groupBy: 'customerGroup',
-    icon: 'chart',
-    custom: true,
-  },
-  {
-    id: 'price-list-type',
-    title: 'Price list type',
-    description: 'Compare quotation volume and value by price list type.',
-    groupBy: 'priceListType',
-    icon: 'file',
-    custom: true,
-  },
-  {
-    id: 'product-group',
-    title: 'Product group',
-    description: 'Assign each quotation to its most frequent item product group; ties use the first item.',
-    groupBy: 'productGroup',
-    icon: 'chart',
-    custom: true,
-  },
-  {
-    id: 'delivery-block',
-    title: 'Delivery block',
-    description: 'Review quotation volume and value by delivery block.',
-    groupBy: 'deliveryBlock',
-    icon: 'file',
-    custom: true,
-  },
-  {
-    id: 'billing-block',
-    title: 'Billing block',
-    description: 'Review quotation volume and value by billing block.',
-    groupBy: 'billingBlock',
-    icon: 'file',
-    custom: true,
-  },
-  {
-    id: 'sales-unit',
-    title: 'Sales unit',
-    description: 'Compare quotations by item sales unit.',
-    groupBy: 'salesUnit',
-    icon: 'chart',
-    custom: true,
-  },
-  {
-    id: 'storage-location',
-    title: 'Storage location',
-    description: 'Review quotation volume and value by storage location.',
-    groupBy: 'storageLocation',
-    icon: 'chart',
-    custom: true,
-  },
-  {
-    id: 'created-on',
-    title: 'Created-on date',
-    description: 'Compare quotations by their workbook creation date.',
-    groupBy: 'createdOn',
-    icon: 'chart',
-    custom: true,
-  },
-  {
-    id: 'quotation-date',
-    title: 'Quotation date',
-    description: 'Compare quotations by quotation date.',
-    groupBy: 'quotationDate',
-    icon: 'chart',
-    custom: true,
-  },
-  {
-    id: 'valid-until',
-    title: 'Validity date',
-    description: 'Review quotation count and value by validity date.',
-    groupBy: 'validToDate',
-    icon: 'chart',
-    custom: true,
-  },
-]
-
-const QUOTATION_REQUIRED_COLUMNS = 'Sales Document, Created By, Sales Organization, Document Currency, Net Value (Header), Document Date'
-const CUSTOM_QUOTATION_REQUIRED_COLUMNS = 'QUOTATIONNUMBER, CREATEDBY, SALESORGANIZATION, CURRENCY, HEADERNETVALUE, CREATEDON'
-
-const REPORT_DIMENSION_COLUMNS = {
-  salesOrganizationName: 'Sales Organization Name / Sales Organization',
-  soldToPartyName: 'Sold-To Party Name / CUSTOMERCODE',
-  salesDistrictName: 'Sales district name / Sales district',
-  distributionChannelName: 'Distribution Channel Name / Distribution Channel',
-  salesOffice: 'Sales office',
-  salesGroup: 'Sales group',
-  materialDescription: 'Material Description / Material',
-  plant: 'Plant',
-  divisionName: 'Division Name / Division',
-  salesDocumentTypeDescription: 'Sales Document Type Description / Sales Document Type',
-  overallStatusDescription: 'QUOTATIONSTATUS / Overall Status Description / Overall Status',
-  orderReasonDescription: 'Order Reason Description / Order Reason',
-  createdBy: 'Created By',
-  usage: 'Created By (classifies Config vs Manual)',
-  currency: 'Document Currency',
-  trend: 'Document Date, Created By',
-  customerCode: 'CUSTOMERCODE',
-  documentCategory: 'DOCUMENTCATEGORY',
-  usageType: 'USAGETYPE',
-  quotationStatus: 'QUOTATIONSTATUS',
-  region: 'REGION',
-  customerGroup: 'CUSTOMERGROUP',
-  priceListType: 'PRICELISTTYPE',
-  productGroup: 'PRODUCTGROUP',
-  deliveryBlock: 'DELIVERYBLOCK',
-  billingBlock: 'BILLINGBLOCK',
-  salesUnit: 'SALESUNIT',
-  storageLocation: 'STORAGELOCATION',
-  createdOn: 'CREATEDON',
-  quotationDate: 'QUOTATIONDATE',
-  validToDate: 'VALIDUNTIL',
+const TREND_REPORT = {
+  id: 'trend',
+  title: 'Trend analysis',
+  description: 'Track Config and Manual quotation volume and converted INR value over time.',
+  groupBy: 'trend',
 }
 
-const quotationReportTitle = (key) => REPORT_CARDS.find((report) => report.groupBy === key)?.title ?? 'Quotation report'
+const formatMoneyInr = (value) => formatMoney(value, 'INR')
 
 const TREND_INTERVALS = [
   { key: 'week', label: 'Weekly', minimumDays: 1 },
@@ -459,14 +126,6 @@ const TREND_INTERVALS = [
   { key: 'quarter', label: 'Quarterly', minimumDays: 93 },
   { key: 'year', label: 'Yearly', minimumDays: 366 },
 ]
-
-function getTrendSpanDays(rows) {
-  const dates = rows.map((row) => row.date).filter((value) => /^\d{4}-\d{2}-\d{2}$/.test(String(value ?? ''))).sort()
-  if (!dates.length) return 0
-  const start = Date.parse(`${dates[0]}T00:00:00Z`)
-  const end = Date.parse(`${dates.at(-1)}T00:00:00Z`)
-  return Math.floor((end - start) / 86_400_000) + 1
-}
 
 function getRecommendedTrendInterval(spanDays) {
   if (spanDays <= 90) return 'week'
@@ -517,7 +176,9 @@ function getComparisonSortValue(entry, key) {
   return entry.label
 }
 
-function UsageTrendChart({ title, subtitle, series, formatValue, currencyScale = false, wholeNumberScale = false }) {
+function UsageTrendChart({ title, subtitle, series, formatValue, transitionName, currencyScale = false, wholeNumberScale = false }) {
+  const [isExpanded, setIsExpanded] = useState(false)
+  const [activePoint, setActivePoint] = useState(null)
   const width = 760
   const height = 300
   // Currency ticks can be much wider than count/percentage labels. Reserve
@@ -551,11 +212,61 @@ function UsageTrendChart({ title, subtitle, series, formatValue, currencyScale =
     : axisLabelCount === 1
       ? [0]
     : [...new Set(Array.from({ length: axisLabelCount }, (_, index) => Math.round(index * (pointCount - 1) / (axisLabelCount - 1))))]
+  const toggleExpanded = () => {
+    const nextExpanded = !isExpanded
+    if (typeof document.startViewTransition === 'function') {
+    document.startViewTransition(() => setIsExpanded(nextExpanded))
+    } else {
+    setIsExpanded(nextExpanded)
+    }
+    setActivePoint(null)
+  }
+
+  useEffect(() => {
+    if (!isExpanded) return undefined
+
+    const previousOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    function closeOnEscape(event) {
+    if (event.key === 'Escape') setIsExpanded(false)
+    }
+    window.addEventListener('keydown', closeOnEscape)
+    return () => {
+    document.body.style.overflow = previousOverflow
+    window.removeEventListener('keydown', closeOnEscape)
+    }
+  }, [isExpanded])
+
   return (
-    <article className="panel trend-chart-panel">
-      <div className="panel-heading"><div><h2>{title}</h2><p>{subtitle}</p></div></div>
+    <>
+    <article
+    aria-labelledby={`${transitionName}-title`}
+    aria-modal={isExpanded || undefined}
+    className={`panel trend-chart-panel${isExpanded ? ' is-expanded' : ''}`}
+    onDoubleClick={(event) => {
+      if (!event.target.closest('button')) toggleExpanded()
+    }}
+    role={isExpanded ? 'dialog' : undefined}
+    style={{ viewTransitionName: transitionName }}
+    >
+    <div className="panel-heading">
+      <div><h2 id={`${transitionName}-title`}>{title}</h2><p>{subtitle}</p></div>
+      <button
+        aria-label={isExpanded ? 'Close expanded chart' : 'Expand chart'}
+        className="chart-expand-button"
+        onClick={toggleExpanded}
+        type="button"
+      >
+        {isExpanded ? 'Close' : 'Expand'}
+      </button>
+    </div>
       <div className="trend-legend" aria-label="Usage series">
-        {visibleSeries.map((item) => <span key={item.key}><i style={{ background: item.color }} />{item.label}</span>)}
+        {visibleSeries.map((item) => (
+          <span key={item.key} style={{ color: item.color }}>
+            <i style={{ background: item.color }} />
+            {item.label}
+          </span>
+        ))}
       </div>
       {pointCount ? (
         <div className="trend-chart-scroll">
@@ -567,12 +278,38 @@ function UsageTrendChart({ title, subtitle, series, formatValue, currencyScale =
             {visibleSeries.map((item) => {
               const validPoints = item.points.flatMap((point, index) => Number.isFinite(point.value) ? [{
                 ...point,
+                seriesLabel: item.label,
+                color: item.color,
                 x: inset.left + (pointCount < 2 ? plotWidth / 2 : index / (pointCount - 1) * plotWidth),
                 y: inset.top + plotHeight - (axisMaximum ? point.value / axisMaximum : 0) * plotHeight,
               }] : [])
               const path = validPoints.map((point, index) => `${index ? 'L' : 'M'} ${point.x.toFixed(1)} ${point.y.toFixed(1)}`).join(' ')
-              return <g key={item.key}><path d={path} fill="none" stroke={item.color} strokeLinecap="round" strokeLinejoin="round" strokeWidth="3" />{validPoints.map((point) => <circle aria-label={`${item.label}, ${point.label}: ${formatValue(point.value)}`} cx={point.x} cy={point.y} fill={item.color} key={point.key} r="6" stroke="var(--surface)" strokeWidth="2"><title>{`${item.label} · ${point.label} — ${formatValue(point.value)}`}</title></circle>)}</g>
+              return <g key={item.key}><path d={path} fill="none" stroke={item.color} strokeLinecap="round" strokeLinejoin="round" strokeWidth="3" />{validPoints.map((point) => <circle
+                aria-label={`${item.label}, ${point.label}: ${formatValue(point.value)}`}
+                cx={point.x}
+                cy={point.y}
+                fill={item.color}
+                key={point.key}
+                onBlur={() => setActivePoint(null)}
+                onFocus={() => setActivePoint(point)}
+                onPointerEnter={() => setActivePoint(point)}
+                onPointerLeave={() => setActivePoint(null)}
+                r="6"
+                stroke="var(--surface)"
+                strokeWidth="2"
+                tabIndex="0"
+              ><title>{`${item.label} · ${point.label} — ${formatValue(point.value)}`}</title></circle>)}</g>
             })}
+            {activePoint && (() => {
+              const label = `${activePoint.seriesLabel} · ${activePoint.axisLabel ?? activePoint.label}: ${formatValue(activePoint.value)}`
+              const tooltipWidth = Math.min(width - 16, Math.max(120, label.length * 6.5 + 20))
+              const x = Math.min(Math.max(8, activePoint.x - tooltipWidth / 2), width - tooltipWidth - 8)
+              const y = Math.max(8, activePoint.y - 42)
+              return <g aria-label={label} className="trend-point-tooltip" pointerEvents="none">
+                <rect height="32" rx="8" style={{ fill: 'var(--surface)', stroke: activePoint.color }} width={tooltipWidth} x={x} y={y} />
+                <text className="trend-point-tooltip-label" x={x + 10} y={y + 21}>{label}</text>
+              </g>
+            })()}
             {labelIndexes.map((index) => {
               const item = series.find((entry) => entry.points[index])
               const point = item?.points[index]
@@ -583,7 +320,15 @@ function UsageTrendChart({ title, subtitle, series, formatValue, currencyScale =
           </svg>
         </div>
       ) : <div className="chart-empty">No dated quotations match these filters.</div>}
+      <p className="chart-expand-hint">Double-click the chart to expand · hover or focus a point to see its value</p>
     </article>
+    {isExpanded && <button
+      aria-label="Close expanded chart"
+      className="trend-chart-backdrop"
+      onClick={() => setIsExpanded(false)}
+      type="button"
+    />}
+    </>
   )
 }
 
@@ -796,7 +541,14 @@ const MaterialUsageHeatmap = memo(function MaterialUsageHeatmap({ data, dimensio
           <table>
             <thead>
               <tr><th rowSpan="2">{data.dimensionLabel}</th><th colSpan="3">Quotation count</th><th colSpan="3">Converted value (INR)</th></tr>
-              <tr><th>Config</th><th>Manual</th><th>Total</th><th>Config</th><th>Manual</th><th>Total</th></tr>
+              <tr>
+                <th className="heatmap-series-config">Config</th>
+                <th className="heatmap-series-manual">Manual</th>
+                <th>Total</th>
+                <th className="heatmap-series-config">Config</th>
+                <th className="heatmap-series-manual">Manual</th>
+                <th>Total</th>
+              </tr>
             </thead>
             <tbody>
               {visibleRows.map((entry) => (
@@ -924,37 +676,40 @@ function MultiSelect({ label, options, selected, onChange, formatOption = (value
   }
 
   return (
-    <details className="filter-menu" ref={menuRef}>
-      <summary>
-        <span>{label}</span>
-        <span className="filter-summary">{summary}</span>
-        <span className="chevron" aria-hidden="true" />
-      </summary>
-      <div className="filter-popover">
-        <div className="filter-popover-head">
-          <strong>{label}</strong>
-          <div className="filter-actions">
-            <button type="button" onClick={() => onChange(options)}>Select all</button>
-            <button type="button" onClick={() => onChange([])}>Clear</button>
+    <div className="filter-menu-field">
+      <span className="filter-control-label">{label}</span>
+      <details className="filter-menu" ref={menuRef}>
+        <summary aria-label={`${label}: ${summary}`}>
+          <span className="visually-hidden">{label}</span>
+          <span className="filter-summary">{summary}</span>
+          <span className="chevron" aria-hidden="true" />
+        </summary>
+        <div className="filter-popover">
+          <div className="filter-popover-head">
+            <strong>{label}</strong>
+            <div className="filter-actions">
+              <button type="button" onClick={() => onChange(options)}>Select all</button>
+              <button type="button" onClick={() => onChange([])}>Clear</button>
+            </div>
+          </div>
+          <div className="filter-options">
+            {options.map((option) => (
+              <label key={option} className="check-option">
+                <input
+                  checked={selected.includes(option)}
+                  onChange={() => toggle(option)}
+                  type="checkbox"
+                  value={option}
+                />
+                <span>{formatOption(option)}</span>
+                <span className="check-mark"><Icon name="check" size={13} /></span>
+              </label>
+            ))}
+            {options.length === 0 && <span className="empty-options">No values available</span>}
           </div>
         </div>
-        <div className="filter-options">
-          {options.map((option) => (
-            <label key={option} className="check-option">
-              <input
-                checked={selected.includes(option)}
-                onChange={() => toggle(option)}
-                type="checkbox"
-                value={option}
-              />
-              <span>{formatOption(option)}</span>
-              <span className="check-mark"><Icon name="check" size={13} /></span>
-            </label>
-          ))}
-          {options.length === 0 && <span className="empty-options">No values available</span>}
-        </div>
-      </div>
-    </details>
+      </details>
+    </div>
   )
 }
 
@@ -1153,67 +908,6 @@ function makeCsv(rows, columns) {
   ].join('\r\n')
 }
 
-function compareRawDataValues(left, right, key) {
-  const numericKeys = new Set(['amount', 'inr'])
-
-  if (numericKeys.has(key)) {
-    const parseNumericCell = (value) => {
-      if (typeof value === 'number') return value
-      const text = String(value ?? '').replace(/[,\s₹$€£]/g, '')
-      return Number(text)
-    }
-    const leftNumber = parseNumericCell(left)
-    const rightNumber = parseNumericCell(right)
-    if (Number.isFinite(leftNumber) && Number.isFinite(rightNumber)) {
-      return leftNumber - rightNumber
-    }
-  }
-
-  const leftText = String(left ?? '')
-  const rightText = String(right ?? '')
-  return leftText.localeCompare(rightText, undefined, { numeric: true, sensitivity: 'base' })
-}
-
-const PROCESSED_DATA_COLUMNS = [
-  { key: 'document', label: 'Sales document' },
-  { key: 'customerReferenceHeader', label: 'Customer Reference' },
-  { key: 'soldToPartyName', label: 'Customer' },
-  { key: 'salesDocumentTypeDescription', label: 'Sales Document Type' },
-  { key: 'salesDocumentItem', label: 'Item' },
-  { key: 'validToDate', label: 'Valid-to date' },
-  { key: 'materialDescription', label: 'Material Description' },
-  { key: 'salesOffice', label: 'Sales office' },
-  { key: 'salesGroup', label: 'Sales group' },
-  { key: 'overallStatusDescription', label: 'Overall Status' },
-  { key: 'referenceStatusDescription', label: 'Reference Status' },
-  { key: 'createdBy', label: 'Created By' },
-  { key: 'salesOrganization', label: 'Sales Organization' },
-  { key: 'usage', label: 'Usage group' },
-  { key: 'currency', label: 'Currency' },
-  { key: 'date', label: 'Date' },
-  { key: 'amount', label: 'Amount' },
-  { key: 'inr', label: 'INR' },
-]
-
-function getDataCellValue(row, column, view, datasetType) {
-  if (view === 'raw') {
-    return row.sourceValues?.[column.sourceIndex] ?? '—'
-  }
-  if (datasetType === 'procurement') {
-    const value = column.field
-      ? row[column.field]
-      : row.sourceValues?.[column.sourceIndex]
-    return value == null || value === '' ? '—' : String(value)
-  }
-  if (column.key === 'amount') {
-    return Number.isFinite(row.amount) ? formatMoney(row.amount, row.currency) : '—'
-  }
-  if (column.key === 'inr') {
-    return row.inr != null ? formatMoney(row.inr, 'INR') : '—'
-  }
-  return row[column.key] || '—'
-}
-
 function normalizeCachedCustomQuotation(imported) {
   if (imported?.datasetType !== 'custom-quotation') return imported
 
@@ -1301,24 +995,82 @@ function getMasterFilterLabel(masterField, value) {
 }
 
 function getWorkbookSelections(imported) {
-  if (imported.datasetType === 'procurement') {
-    return Object.fromEntries(FILTERS.map((filter) => [filter.key, []]))
+  const cachedOptions = imported.summaryTables?.options ?? {}
+  return Object.fromEntries(WORKBOOK_FILTERS.map((filter) => [
+    filter.key,
+    cachedOptions[filter.key] ?? getRowFilterValues(imported.rows, filter.rowKey),
+  ]))
+}
+
+function DateFilterInput({ label, value, min, max, onChange }) {
+  const inputId = `date-${label.toLowerCase()}`
+  const hintId = `${inputId}-hint`
+  const [draftState, setDraftState] = useState(() => ({
+    sourceValue: value,
+    value: formatDateFilterValue(value),
+  }))
+  const draft = draftState.sourceValue === value
+    ? draftState.value
+    : formatDateFilterValue(value)
+  const parsedDate = parseDateFilterValue(draft)
+  const isInvalid = draft.trim().length >= 8 && !parsedDate
+
+  function handleTextChange(event) {
+    const nextValue = event.target.value
+    const parsed = parseDateFilterValue(nextValue)
+    setDraftState({
+      sourceValue: value,
+      value: parsed ? formatDateFilterValue(parsed) : nextValue,
+    })
+    if (!nextValue.trim()) {
+      onChange('')
+      return
+    }
+
+    if (parsed) {
+      onChange(parsed)
+    }
   }
 
-  const masterSelections = Object.fromEntries(
-    MASTER_FILTERS.map((filter) => [
-      filter.key,
-      getRowFilterValues(imported.rows, filter.rowKey),
-    ]),
+  return (
+    <label className="date-filter">
+      <span>{label}</span>
+      <span className="date-filter-fields">
+        <span className={`date-input${isInvalid ? ' is-invalid' : ''}`}>
+          <input
+            aria-describedby={isInvalid ? hintId : undefined}
+            aria-invalid={isInvalid || undefined}
+            aria-label={`${label} date, enter DDMMYYYY`}
+            autoComplete="off"
+            className="date-text-input"
+            inputMode="numeric"
+            maxLength={10}
+            onChange={handleTextChange}
+            placeholder="DDMMYYYY"
+            title="Enter DDMMYYYY, or use the calendar picker."
+            type="text"
+            value={draft}
+          />
+          <span className="date-picker-control">
+            <Icon name="calendar" size={15} />
+            <input
+              aria-label={`Choose ${label.toLowerCase()} date from calendar`}
+              max={max || undefined}
+              min={min || undefined}
+              onChange={(event) => onChange(event.target.value)}
+              type="date"
+              value={value}
+            />
+          </span>
+        </span>
+        {isInvalid && (
+          <small className="date-input-error" id={hintId}>
+            Enter a valid DDMMYYYY date, or choose one from the calendar.
+          </small>
+        )}
+      </span>
+    </label>
   )
-  return {
-    ...(imported.summaryTables?.options ?? {
-    organizations: [...new Set(imported.rows.map((row) => row.salesOrganization))],
-    usages: [...new Set(imported.rows.map((row) => row.usage))],
-    currencies: [...new Set(imported.rows.map((row) => row.currency))],
-    }),
-    ...masterSelections,
-  }
 }
 
 function App() {
@@ -1335,21 +1087,12 @@ function AppShell() {
   const location = useLocation()
   const [isPrintPreviewOpen, setIsPrintPreviewOpen] = useState(false)
   const [showBackToTop, setShowBackToTop] = useState(false)
+  const [filtersExpanded, setFiltersExpanded] = useState(false)
   const [trendInterval, setTrendInterval] = useState(null)
   const [trendMetricMode, setTrendMetricMode] = useState('count')
   const [trendUsageSelection, setTrendUsageSelection] = useState(['CONFIGURATOR', 'MANUAL'])
-  const [selectedSteps, setSelectedSteps] = useState(() => PREPROCESSING_STEPS.map((step) => step.id))
   const [rawDataRows, setRawDataRows] = useState([])
   const [rawDataColumns, setRawDataColumns] = useState([])
-  const [visibleRawDataCount, setVisibleRawDataCount] = useState(100)
-  const [rawDataSearch, setRawDataSearch] = useState('')
-  const [rawDataSort, setRawDataSort] = useState({ key: 'date', direction: 'desc' })
-  const [rawDataSlicers, setRawDataSlicers] = useState({
-    salesOrganization: '',
-    usage: '',
-    currency: '',
-  })
-  const [rawDataView, setRawDataView] = useState('raw')
   const [comparisonSearch, setComparisonSearch] = useState('')
   const [comparisonSort, setComparisonSort] = useState({ key: 'label', direction: 'asc' })
   const [trendSort, setTrendSort] = useState({ key: 'key', direction: 'asc' })
@@ -1361,10 +1104,6 @@ function AppShell() {
   const isRestoring = useAppStore((state) => state.isRestoring)
   const rows = useAppStore((state) => state.rows)
   const datasetType = useAppStore((state) => state.datasetType)
-  const quotationReports = useMemo(
-    () => REPORT_CARDS.filter((report) => report.id === 'trend'),
-    [],
-  )
   const summaryTables = useAppStore((state) => state.summaryTables)
   const selections = useAppStore((state) => state.selections)
   const dateFrom = useAppStore((state) => state.dateFrom)
@@ -1417,14 +1156,6 @@ function AppShell() {
     return () => window.removeEventListener('scroll', updateBackToTopVisibility)
   }, [])
 
-  function togglePreprocessingStep(stepId) {
-    setSelectedSteps((current) =>
-      current.includes(stepId)
-        ? current.filter((id) => id !== stepId)
-        : [...current, stepId],
-    )
-  }
-
   useEffect(() => {
     let active = true
 
@@ -1433,12 +1164,14 @@ function AppShell() {
         const savedWorkbook = await loadWorkbook()
         if (!savedWorkbook) return
 
-        let file
         let imported = getCachedWorkbook(savedWorkbook)
+        const hasLegacyParsedCache = Boolean(imported && !savedWorkbook.blob)
+        if (imported?.datasetType === 'procurement' || savedWorkbook.datasetType === 'procurement') {
+          throw new Error('The saved workbook is a procurement file. Trend Analysis now supports quotation workbooks only; upload a quotation workbook to continue.')
+        }
         if (!imported) {
-          file = createWorkbookFile(savedWorkbook)
+          const file = createWorkbookFile(savedWorkbook)
           imported = await readWorkbookInWorker(file)
-          void saveWorkbook(file, imported.sheetName, imported.datasetType, imported).catch(() => {})
         }
         imported = normalizeCachedCustomQuotation(imported)
         if (!active) return
@@ -1449,7 +1182,6 @@ function AppShell() {
         setSummaryTables(imported.summaryTables ?? null)
         setRawDataRows(imported.sourceRows ?? imported.rows)
         setRawDataColumns(imported.sourceColumns ?? [])
-        setVisibleRawDataCount(100)
         setSelections(getWorkbookSelections(imported))
         setDateFrom(importedBounds.min)
         setDateTo(importedBounds.min === importedBounds.max ? '' : importedBounds.max)
@@ -1460,6 +1192,10 @@ function AppShell() {
         })
         setStatus(
           `Saved workbook restored from this browser.${
+            hasLegacyParsedCache
+              ? ' Replace the workbook once to improve load performance on future visits.'
+              : ''
+          }${
             imported.invalidDateRows
               ? ` ${formatCount(imported.invalidDateRows)} row(s) with invalid dates were excluded.`
               : ''
@@ -1513,15 +1249,12 @@ function AppShell() {
   }, [setIsPresenting])
 
   useEffect(() => {
-    if ((rows.length > 0 || datasetType === 'procurement') && location.pathname === '/') {
-      navigate('/reports', { replace: true })
+    if (rows.length > 0 && location.pathname === '/') {
+      navigate('/dashboard', { replace: true })
     }
-  }, [datasetType, location.pathname, navigate, rows.length])
+  }, [location.pathname, navigate, rows.length])
 
-  const isRawDataRoute = location.pathname.startsWith('/raw-data')
-  const needsQuotationAnalysis = datasetType !== 'procurement' && (
-    location.pathname === '/dashboard' || (isRawDataRoute && rawDataView === 'processed')
-  )
+  const needsQuotationAnalysis = location.pathname === '/dashboard'
   const bounds = summaryTables?.dateBounds ?? getDateBounds(rows)
   const outlierRows = useMemo(
     () => needsQuotationAnalysis && outlierFilter === 'iqr'
@@ -1540,20 +1273,11 @@ function AppShell() {
     [needsQuotationAnalysis, outlierFilter, percentileTail, rows],
   )
   const options = useMemo(() => {
-    const baseOptions = summaryTables?.options ?? {
-      organizations: getRowFilterValues(rows, 'salesOrganization'),
-      usages: getRowFilterValues(rows, 'usage'),
-      currencies: getRowFilterValues(rows, 'currency'),
-    }
-    return {
-      ...baseOptions,
-      ...Object.fromEntries(
-        MASTER_FILTERS.map((filter) => [
-          filter.key,
-          getRowFilterValues(rows, filter.rowKey),
-        ]),
-      ),
-    }
+    const cachedOptions = summaryTables?.options ?? {}
+    return Object.fromEntries(WORKBOOK_FILTERS.map((filter) => [
+      filter.key,
+      cachedOptions[filter.key] ?? getRowFilterValues(rows, filter.rowKey),
+    ]))
   }, [rows, summaryTables])
 
   const dateError = useMemo(() => {
@@ -1569,38 +1293,6 @@ function AppShell() {
     }
     return ''
   }, [bounds.max, bounds.min, dateFrom, dateTo, rows.length])
-
-  const rawDataOptions = useMemo(() => isRawDataRoute ? ({
-    salesOrganization: [...new Set(rawDataRows.map((row) => row.salesOrganization).filter(Boolean))].sort((a, b) => a.localeCompare(b, undefined, { numeric: true })),
-    usage: [...new Set(rawDataRows.map((row) => row.usage).filter(Boolean))].sort(),
-    currency: [...new Set(rawDataRows.map((row) => row.currency).filter(Boolean))].sort(),
-  }) : { salesOrganization: [], usage: [], currency: [] }, [isRawDataRoute, rawDataRows])
-  const displayedDataColumns = datasetType === 'procurement'
-    ? rawDataView === 'raw' ? rawDataColumns : rawDataColumns.filter((column) => column.field)
-    : rawDataView === 'raw' ? rawDataColumns : PROCESSED_DATA_COLUMNS
-
-  const visibleRawRows = useMemo(() => {
-    if (!isRawDataRoute) return []
-    const query = rawDataSearch.trim().toLowerCase()
-    const sourceColumn = rawDataColumns.find((column) => column.key === rawDataSort.key)
-    return rawDataRows
-      .filter((row) => {
-        const matchesSalesOrganization = !rawDataSlicers.salesOrganization || row.salesOrganization === rawDataSlicers.salesOrganization
-        const matchesUsage = !rawDataSlicers.usage || row.usage === rawDataSlicers.usage
-        const matchesCurrency = !rawDataSlicers.currency || row.currency === rawDataSlicers.currency
-        if (!matchesSalesOrganization || !matchesUsage || !matchesCurrency) return false
-        if (!query) return true
-        const searchableValues = [row.document, row.createdBy, row.salesOrganization, row.usage, row.currency, row.date, row.amount, row.inr]
-        return searchableValues.some((value) => String(value ?? '').toLowerCase().includes(query)) ||
-          row.sourceValues?.some((value) => value.toLowerCase().includes(query))
-      })
-      .sort((a, b) => {
-        const direction = rawDataSort.direction === 'asc' ? 1 : -1
-        const left = sourceColumn ? a.sourceValues?.[sourceColumn.sourceIndex] : a[rawDataSort.key]
-        const right = sourceColumn ? b.sourceValues?.[sourceColumn.sourceIndex] : b[rawDataSort.key]
-        return compareRawDataValues(left, right, rawDataSort.key) * direction
-      })
-  }, [isRawDataRoute, rawDataColumns, rawDataRows, rawDataSearch, rawDataSlicers, rawDataSort])
 
   const selectedFilterValues = useMemo(
     () => Object.fromEntries(FILTERS.map((filter) => [
@@ -1640,8 +1332,6 @@ function AppShell() {
     }
     return selectedRows
   }, [modifiedZScoreOutlierRows, outlierFilter, outlierRows, percentileBounds, selectedRows])
-  const rawDataTableRows = rawDataView === 'raw' || datasetType === 'procurement' ? visibleRawRows : filteredRows
-  const visibleDataTableRows = rawDataTableRows.slice(0, visibleRawDataCount)
   const percentileRangeSummary = useMemo(() => {
     if (outlierFilter !== 'percentile') return ''
     const retainedRanges = new Map()
@@ -1667,13 +1357,26 @@ function AppShell() {
   }, [filteredRows, outlierFilter, percentileBounds, selectedRows])
 
   const kpis = useMemo(() => {
-    const convertedRows = filteredRows.filter((row) => row.inr != null)
+    let totalInr = 0
+    let convertedCount = 0
+    const organizations = new Set()
+    const currencies = new Set()
+    for (const row of filteredRows) {
+      if (row.salesOrganization) organizations.add(row.salesOrganization)
+      if (row.inr != null) {
+        totalInr += row.inr
+        convertedCount += 1
+      } else {
+        currencies.add(row.currency)
+      }
+    }
+
     return {
       quotations: filteredRows.length,
-      organizations: new Set(filteredRows.map((row) => row.salesOrganization).filter(Boolean)).size,
-      totalInr: convertedRows.reduce((sum, row) => sum + row.inr, 0),
-      convertedCount: convertedRows.length,
-      currencies: [...new Set(filteredRows.filter((row) => row.inr == null).map((row) => row.currency))],
+      organizations: organizations.size,
+      totalInr,
+      convertedCount,
+      currencies: [...currencies],
     }
   }, [filteredRows])
 
@@ -1725,7 +1428,7 @@ function AppShell() {
   }, [chartEntries, comparisonSearch, comparisonSort])
   const visibleComparisonRows = filteredComparisonRows.slice(0, visibleComparisonCount)
 
-  const trendSpanDays = useMemo(() => getTrendSpanDays(filteredRows), [filteredRows])
+  const trendSpanDays = useMemo(() => getDateSpanDays(filteredRows), [filteredRows])
   const recommendedTrendInterval = getRecommendedTrendInterval(trendSpanDays)
   const availableTrendIntervals = useMemo(() => TREND_INTERVALS.map((interval) => ({
     ...interval,
@@ -1828,7 +1531,7 @@ function AppShell() {
     {
       key: 'CONFIGURATOR',
       label: 'Config',
-      color: '#3455a6',
+      color: 'var(--chart-accent)',
       visible: trendUsageSelection.includes('CONFIGURATOR'),
       points: trendRows.map((point) => ({
         key: point.key,
@@ -1842,7 +1545,7 @@ function AppShell() {
     {
       key: 'MANUAL',
       label: 'Manual',
-      color: '#ba6037',
+      color: 'var(--chart-secondary)',
       visible: trendUsageSelection.includes('MANUAL'),
       points: trendRows.map((point) => ({
         key: point.key,
@@ -1858,7 +1561,7 @@ function AppShell() {
     {
       key: 'CONFIGURATOR',
       label: 'Config',
-      color: '#3455a6',
+      color: 'var(--chart-accent)',
       visible: trendUsageSelection.includes('CONFIGURATOR'),
       points: trendRows.map((point) => {
         const totalValue = point.CONFIGURATOR.inr + point.MANUAL.inr
@@ -1875,7 +1578,7 @@ function AppShell() {
     {
       key: 'MANUAL',
       label: 'Manual',
-      color: '#ba6037',
+      color: 'var(--chart-secondary)',
       visible: trendUsageSelection.includes('MANUAL'),
       points: trendRows.map((point) => {
         const totalValue = point.CONFIGURATOR.inr + point.MANUAL.inr
@@ -1974,7 +1677,7 @@ function AppShell() {
     try {
       const imported = await readWorkbookInWorker(file)
       try {
-        await saveWorkbook(file, imported.sheetName, imported.datasetType, imported)
+        await saveWorkbook(file, imported.sheetName, imported.datasetType)
       } catch (caught) {
         if (caught instanceof DOMException && caught.name === 'QuotaExceededError') {
           throw new Error(
@@ -1996,15 +1699,6 @@ function AppShell() {
       setSummaryTables(imported.summaryTables ?? null)
       setRawDataRows(imported.sourceRows ?? imported.rows)
       setRawDataColumns(imported.sourceColumns ?? [])
-      setVisibleRawDataCount(100)
-      setRawDataSearch('')
-      setRawDataSort({ key: 'date', direction: 'desc' })
-      setRawDataSlicers({
-        salesOrganization: '',
-        usage: '',
-        currency: '',
-      })
-      setRawDataView('raw')
       setSelections(getWorkbookSelections(imported))
       setTrendUsageSelection(['CONFIGURATOR', 'MANUAL'])
       setDateFrom(importedBounds.min)
@@ -2017,9 +1711,7 @@ function AppShell() {
       setOutlierFilter('all')
       setQuery('')
       setStatus(
-        `${formatCount(imported.rows.length)} ${
-          imported.datasetType === 'procurement' ? 'procurement source row(s)' : 'quotation(s)'
-        } loaded and saved in this browser${
+        `${formatCount(imported.rows.length)} quotation(s) loaded and saved in this browser${
           imported.repeatedItemRows
             ? ` · ${formatCount(imported.repeatedItemRows)} repeated item row(s) excluded`
             : ''
@@ -2029,7 +1721,8 @@ function AppShell() {
             : ''
         }. Previous workbook replaced.`,
       )
-      navigate('/reports')
+      setGroupBy('trend')
+      navigate('/dashboard')
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : 'The workbook could not be loaded.')
     } finally {
@@ -2046,6 +1739,91 @@ function AppShell() {
     setOutlierFilter('all')
     setTrendUsageSelection(['CONFIGURATOR', 'MANUAL'])
   }
+
+  const reportTables = useMemo(() => {
+    const tables = [{
+      sheetName: 'Summary',
+      title: 'Dashboard Summary',
+      description: 'Metrics for the active filters.',
+      columns: [
+        { label: 'Metric', getValue: (row) => row.metric },
+        {
+          label: 'Value',
+          getValue: (row) => row.value,
+          format: (value, row) => row.displayValue ?? value,
+        },
+        { label: 'Details', getValue: (row) => row.details },
+      ],
+      rows: [
+        { metric: 'Quotations', value: kpis.quotations, displayValue: formatCount(kpis.quotations), details: 'Unique sales documents in the selection' },
+        { metric: 'Total value (INR)', value: kpis.totalInr, displayValue: formatMoney(kpis.totalInr, 'INR'), details: `${formatCount(kpis.convertedCount)} converted quotations` },
+        { metric: 'Sales organizations', value: kpis.organizations, displayValue: formatCount(kpis.organizations), details: 'Distinct organizations in the selection' },
+      ],
+    }]
+
+    if (groupBy === 'trend') {
+      tables.push({
+        sheetName: 'Trend Data',
+        title: 'Quotation Trend',
+        description: `${trendIntervalLabel} brackets · active report filters`,
+        columns: [
+          { label: activeTrendTableDimension === 'time' ? 'Time bracket' : (availableTrendTableDimensions.find(({ key }) => key === activeTrendTableDimension)?.label ?? 'Group'), getValue: (row) => row.label },
+          { label: 'Config quotations', getValue: (row) => row.CONFIGURATOR.count, format: formatCount },
+          { label: 'Manual quotations', getValue: (row) => row.MANUAL.count, format: formatCount },
+          { label: 'Config value (INR)', getValue: (row) => row.CONFIGURATOR.inr, format: formatMoneyInr },
+          { label: 'Manual value (INR)', getValue: (row) => row.MANUAL.inr, format: formatMoneyInr },
+        ],
+        rows: matchingTrendRows,
+      })
+    } else {
+      tables.push({
+        sheetName: 'Comparison',
+        title: 'Config vs Manual Comparison',
+        description: `${CHART_GROUPS.find((group) => group.key === groupBy)?.label ?? groupBy} · active report filters`,
+        columns: [
+          { label: CHART_GROUPS.find((group) => group.key === groupBy)?.label ?? 'Report group', getValue: (row) => row.label },
+          { label: 'Config quotations', getValue: (row) => row.CONFIGURATOR.count, format: formatCount },
+          { label: 'Manual quotations', getValue: (row) => row.MANUAL.count, format: formatCount },
+          { label: 'Config value (INR)', getValue: (row) => row.CONFIGURATOR.inr, format: formatMoneyInr },
+          { label: 'Manual value (INR)', getValue: (row) => row.MANUAL.inr, format: formatMoneyInr },
+        ],
+        rows: filteredComparisonRows,
+      })
+    }
+
+    if (materialUsageHeatmap.hasDimension) {
+      tables.push({
+        sheetName: 'Usage Heatmap',
+        title: `${materialUsageHeatmap.dimensionLabel} Usage Heatmap`,
+        description: 'Quotation counts and converted INR by group.',
+        columns: [
+          { label: materialUsageHeatmap.dimensionLabel, getValue: (row) => row.label },
+          { label: 'Config quotations', getValue: (row) => row.CONFIGURATOR.count, format: formatCount },
+          { label: 'Manual quotations', getValue: (row) => row.MANUAL.count, format: formatCount },
+          { label: 'Total quotations', getValue: (row) => row.total.count, format: formatCount },
+          { label: 'Config value (INR)', getValue: (row) => row.CONFIGURATOR.inr, format: (value, row) => row.CONFIGURATOR.convertedItems ? formatMoney(value, 'INR') : '—' },
+          { label: 'Manual value (INR)', getValue: (row) => row.MANUAL.inr, format: (value, row) => row.MANUAL.convertedItems ? formatMoney(value, 'INR') : '—' },
+          { label: 'Total value (INR)', getValue: (row) => row.total.inr, format: (value, row) => row.total.convertedItems ? formatMoney(value, 'INR') : '—' },
+        ],
+        rows: materialUsageHeatmap.rows,
+        footerRow: {
+          label: `All ${materialUsageHeatmap.dimensionLabel.toLowerCase()} groups`,
+          ...materialUsageHeatmap.totals,
+        },
+      })
+    }
+
+    return tables
+  }, [
+    activeTrendTableDimension,
+    availableTrendTableDimensions,
+    filteredComparisonRows,
+    groupBy,
+    kpis,
+    matchingTrendRows,
+    materialUsageHeatmap,
+    trendIntervalLabel,
+  ])
 
   function downloadCsv() {
     const rowsToExport = groupBy === 'trend' ? trendTableRows : reportSummary
@@ -2068,16 +1846,8 @@ function AppShell() {
   }
 
   async function downloadExcel() {
-    const rowsToExport = groupBy === 'trend' ? trendTableRows : reportSummary
-    const columns = groupBy === 'trend' ? [
-      [activeTrendTableDimension === 'time' ? 'Time bracket' : (availableTrendTableDimensions.find(({ key }) => key === activeTrendTableDimension)?.label ?? 'Group'), (row) => row.label],
-      ['Config quotations', (row) => row.CONFIGURATOR.count],
-      ['Manual quotations', (row) => row.MANUAL.count],
-      ['Config value (INR)', (row) => row.CONFIGURATOR.inr],
-      ['Manual value (INR)', (row) => row.MANUAL.inr],
-    ] : QUOTATION_BREAKDOWN_COLUMNS
-    const { exportRowsToExcel } = await import('./lib/reportExport')
-    await exportRowsToExcel(rowsToExport, columns, `${groupBy}-quotation-report`)
+    const { exportTablesToExcel } = await import('./lib/reportExport')
+    await exportTablesToExcel(reportTables, 'quotation-report')
   }
 
   async function clearLocalData() {
@@ -2096,17 +1866,12 @@ function AppShell() {
     setRows([])
     setRawDataRows([])
     setRawDataColumns([])
-    setVisibleRawDataCount(100)
-    setRawDataSearch('')
-    setRawDataSort({ key: 'date', direction: 'desc' })
-    setRawDataSlicers({ salesOrganization: '', usage: '', currency: '' })
-    setRawDataView('raw')
     setSelections({ organizations: [], usages: [], currencies: [] })
     setDatasetType('quotation')
     setSummaryTables(null)
     setDateFrom('')
     setDateTo('')
-    setGroupBy('salesOrganizationName')
+    setGroupBy('trend')
     setQuery('')
     setOutlierFilter('all')
     setPercentileTail(5)
@@ -2155,26 +1920,12 @@ function AppShell() {
   return (
     <div className={`app-shell theme-${theme}${isPresenting ? ' is-presenting' : ''}`}>
       <header className="topbar">
-        <div className="topbar-left">
-          <a className="brand" href="#" aria-label="Config Usage Dashboard home">
-            <span className="brand-mark"><Icon name="chart" size={20} /></span>
-            <span className="brand-name">Config Usage Dashboard</span>
-          </a>
-          {(rows.length > 0 || datasetType === 'procurement') && (
-            <nav aria-label="Main pages" className="topbar-nav">
-              <NavLink className={({ isActive }) => `nav-link${isActive ? ' is-active' : ''}`} to="/reports">Reports</NavLink>
-              {datasetType !== 'procurement' && (
-                <>
-                  <NavLink className={({ isActive }) => `nav-link${isActive ? ' is-active' : ''}`} to="/dashboard">Dashboard</NavLink>
-                  <NavLink className={({ isActive }) => `nav-link nav-link-secondary${isActive ? ' is-active' : ''}`} to="/steps">Processing steps</NavLink>
-                </>
-              )}
-              <NavLink className={({ isActive }) => `nav-link${isActive ? ' is-active' : ''}`} to="/raw-data">Raw data</NavLink>
-            </nav>
-          )}
+        <div className="brand" aria-label="Quotation Trend Analysis">
+          <span className="brand-mark"><Icon name="chart" size={20} /></span>
+          <span className="brand-name">Quotation Trend Analysis</span>
         </div>
         <div className="topbar-actions">
-          {(rows.length > 0 || datasetType === 'procurement') && (
+          {rows.length > 0 && (
             <>
               <button
                 className="button button-outline"
@@ -2211,17 +1962,18 @@ function AppShell() {
         </div>
       </header>
 
-      <main className={`workspace${location.pathname === '/' ? ' welcome-workspace' : ''}${location.pathname !== '/' && location.pathname !== '/reports' && location.pathname !== '/reports/' ? ' compact-workspace' : ''}`}>
+      <main className={`workspace${location.pathname === '/' ? ' welcome-workspace' : ' compact-workspace'}`}>
         {isRestoring ? (
           <section aria-live="polite" className="panel restore-card">
             Restoring the saved workbook from this browser…
           </section>
         ) : (
-          <ReportErrorBoundary key={location.pathname} onBack={() => navigate('/reports')}>
+          <ReportErrorBoundary key={location.pathname} onBack={() => navigate('/dashboard')}>
           <Routes>
             <Route
               path="/"
               element={
+                rows.length ? <Navigate to="/dashboard" replace /> :
                 <section
                   className={`welcome-screen ${dragging ? 'is-dragging' : ''}`}
                   onDragEnter={(event) => {
@@ -2235,10 +1987,10 @@ function AppShell() {
                   onDrop={handleDrop}
                 >
                   <div className="welcome-copy">
-                    <div className="eyebrow"><span className="eyebrow-line" /> Quotation & procurement reporting</div>
-                    <h1>Reports for your<br /><span>SAP workbook.</span></h1>
+                    <div className="eyebrow"><span className="eyebrow-line" /> Quotation trend analysis</div>
+                    <h1>Explore quotation<br /><span>trends.</span></h1>
                     <p>
-                      Turn an SAP quotation or procurement workbook into interactive reports.
+                      Upload an SAP quotation workbook to compare Config and Manual trends over time.
                       Your workbook stays in this browser — nothing is sent to a server.
                     </p>
                     <div className="welcome-actions">
@@ -2252,7 +2004,7 @@ function AppShell() {
                         {isReading ? 'Reading workbook…' : 'Upload workbook'}
                         {!isReading && <Icon name="arrow" size={16} />}
                       </button>
-                      <span className="file-note">XLSX format · quotation or procurement · saved on this device</span>
+                      <span className="file-note">XLSX format · quotation workbook · saved on this device</span>
                     </div>
                   </div>
                   <div className="upload-card">
@@ -2264,7 +2016,7 @@ function AppShell() {
                         </div>
                       </div>
                       <div className="floating-stat stat-one"><span className="stat-dot blue" /> Workbook <strong>SAP</strong></div>
-                      <div className="floating-stat stat-two"><span className="stat-dot green" /> Reports <strong>Auto-detected</strong></div>
+                      <div className="floating-stat stat-two"><span className="stat-dot green" /> Report <strong>Trend analysis</strong></div>
                     </div>
                     <div className="drop-target">
                       <span className="drop-icon"><Icon name="file" size={20} /></span>
@@ -2277,10 +2029,6 @@ function AppShell() {
                           <b>Quotation reports</b>
                           <span>Sales document · Sales Organization · Document Date · Document Currency · Net Value (Header) · Created By, or QUOTATIONNUMBER · SALESORGANIZATION · CREATEDON · CURRENCY · HEADERNETVALUE · CREATEDBY</span>
                         </p>
-                        <p>
-                          <b>Procurement MIS</b>
-                          <span>Plant · Vendor or Name · PO no. · PO Item No. · add PR / GRN / MIRO / GST / payment / logistics fields to unlock matching reports</span>
-                        </p>
                       </div>
                     </div>
                   </div>
@@ -2288,129 +2036,18 @@ function AppShell() {
               }
             />
             <Route
-              path="/reports"
-              element={
-                datasetType === 'procurement' ? (
-                  <ProcurementReportCatalog
-                    columns={rawDataColumns}
-                    fileName={fileInfo?.name}
-                    navigate={navigate}
-                    sourceRowCount={summaryTables?.sourceRecordCount ?? rows.length}
-                    summaryTables={summaryTables}
-                  />
-                ) : rows.length ? (
-                  <section aria-labelledby="report-selection-title" className="report-selection">
-                    <div className="report-selection-heading">
-                      <div>
-                        <div className="eyebrow"><span className="eyebrow-line" /> Report library</div>
-                        <h1 id="report-selection-title">Choose a report</h1>
-                        <p>
-                          Explore different views of {fileInfo?.name || 'your quotation workbook'}.
-                          {' '}Choose a report to get started.
-                        </p>
-                      </div>
-                      <div className="report-selection-summary">
-                        <span>Loaded dataset</span>
-                        <strong>{formatCount(rows.length)} quotations</strong>
-                        <small>{formatCount(options.organizations.length)} sales organizations</small>
-                      </div>
-                    </div>
-                    <div className="report-card-grid">
-                      {quotationReports.map((report, index) => (
-                        <Fragment key={report.id}>
-                        {report.custom && !quotationReports[index - 1]?.custom && (
-                          <div className="custom-report-section-heading">
-                            <h2>Custom quotation reports</h2>
-                            <p>Additional breakdowns built from this workbook’s custom quotation fields.</p>
-                          </div>
-                        )}
-                        <button
-                          className={`report-card report-card-${report.id}`}
-                          onClick={() => {
-                            setGroupBy(report.groupBy)
-                            if (report.id === 'trend') setTrendInterval(null)
-                            navigate('/dashboard')
-                          }}
-                          type="button"
-                        >
-                          <span className="report-card-topline">
-                            <span className="report-card-icon"><Icon name={report.icon} size={20} /></span>
-                            <span className="report-card-label">Report {String(index + 1).padStart(2, '0')}</span>
-                          </span>
-                          <span className="report-card-copy">
-                            <strong>{report.title}</strong>
-                            <span>{report.description}</span>
-                          </span>
-                          <span className="report-card-meta">
-                            {report.id === 'trend'
-                              ? `${formatCount(rows.filter((row) => row.date).length)} dated quotations · Config vs Manual`
-                              : report.id === 'overview'
-                              ? `${formatCount(options.organizations.length)} organizations · ${formatCount(options.currencies.length)} currencies`
-                              : report.id === 'usage'
-                                ? `${formatCount(options.usages.length)} usage groups · ${formatCount(rows.length)} quotations`
-                                : `${formatCount(options.currencies.length)} currencies · ${formatCount(rows.length)} quotations`}
-                          </span>
-                          <span className="report-required-columns">
-                            <strong>Required columns</strong>
-                            <span>{datasetType === 'custom-quotation' ? CUSTOM_QUOTATION_REQUIRED_COLUMNS : QUOTATION_REQUIRED_COLUMNS}</span>
-                            <strong>Breakdown field</strong>
-                            <span>{REPORT_DIMENSION_COLUMNS[report.groupBy] ?? 'Quotation dimension'}</span>
-                          </span>
-                          <span className="report-card-action">
-                            Open report <Icon name="arrow" size={16} />
-                          </span>
-                        </button>
-                        </Fragment>
-                      ))}
-                    </div>
-                    <p className="report-selection-note">
-                      Reports are generated in your browser from the currently loaded workbook.
-                    </p>
-                  </section>
-                ) : (
-                  <Navigate to="/" replace />
-                )
-              }
-            />
-            <Route
-              path="/reports/:reportId"
-              element={
-                datasetType === 'procurement' ? (
-                  <ProcurementReportRoute
-                    columns={rawDataColumns}
-                    fileName={fileInfo?.name}
-                    isPresenting={isPresenting}
-                    navigate={navigate}
-                    onPreviewPrint={() => setIsPrintPreviewOpen(true)}
-                    onTogglePresentation={togglePresentationMode}
-                    reports={PROCUREMENT_REPORTS}
-                    summaryTables={summaryTables}
-                  />
-                ) : <Navigate to="/reports" replace />
-              }
-            />
-            <Route
               path="/dashboard"
               element={
-                datasetType !== 'procurement' && rows.length ? (
+                rows.length ? (
                   <>
-                    <ReportNavigation
-                      activeId={groupBy}
-                      onSelect={(item) => setGroupBy(item.id)}
-                      reports={quotationReports.map((report) => ({ id: report.groupBy, title: report.title }))}
-                    />
                     <section className="page-heading">
               <div>
                 <div className="eyebrow">
                   <span className="eyebrow-line" />
-                  {groupBy === 'trend'
-                    ? 'Time series'
-                    : `${quotationReportTitle(groupBy)} report`}
+                  Time series
                 </div>
                 <h1>
-                  {groupBy === 'trend'
-                    ? 'Quotation trend analysis'
-                    : quotationReportTitle(groupBy)}
+                  Quotation trend analysis
                 </h1>
                 <p className="page-subtitle">
                   {dateFrom
@@ -2434,9 +2071,7 @@ function AppShell() {
                       {filter.label}: {summarizeSelectedValues(selections[filter.key] ?? options[filter.key], options[filter.key])}
                     </span>
                   ))}
-                  {groupBy === 'trend' && (
-                    <span>Trend chart series: {trendUsageSelection.map((usage) => usage === 'CONFIGURATOR' ? 'Config' : 'Manual').join(', ') || 'None'}</span>
-                  )}
+                  <span>Trend chart series: {trendUsageSelection.map((usage) => usage === 'CONFIGURATOR' ? 'Config' : 'Manual').join(', ') || 'None'}</span>
                   <span>
                     Outlier filter: {({
                       all: 'Include all values',
@@ -2463,24 +2098,18 @@ function AppShell() {
                   onExportExcel={downloadExcel}
                   onExportHtml={async () => {
                     const { exportReportsToHtml } = await import('./lib/reportExport')
+                    const materialCodeColumn = rawDataColumns.find((column) => column.key === 'material')
+                    const materialDescriptionColumn = rawDataColumns.find((column) => column.key === 'materialDescription')
+                    const materialColumn = materialCodeColumn ?? materialDescriptionColumn
+                    const itemValueColumn = rawDataColumns.find((column) => column.key === 'netValueItem')
                     return exportReportsToHtml({
-                    title: groupBy === 'trend' ? 'Quotation trend analysis' : quotationReportTitle(groupBy),
+                    title: 'Quotation trend analysis',
                     subtitle: `${fileInfo?.name || 'Quotation workbook'} · ${filteredRows.length.toLocaleString('en-IN')} quotations matching the current filters.`,
                     fileName: 'quotation-report',
                     dashboard: {
-                      reportTitle: groupBy === 'trend' ? 'Quotation trend analysis' : quotationReportTitle(groupBy),
+                      reportTitle: 'Quotation trend analysis',
                       category: 'Quotation analysis',
-                      number: quotationReports.findIndex((item) => item.groupBy === groupBy) + 1,
-                      filters: [
-                        `Date range: ${dateFrom ? `${formatDateLabel(dateFrom)}${dateTo ? ` — ${formatDateLabel(dateTo)}` : ' (single day)'}` : dateTo ? `Through ${formatDateLabel(dateTo)}` : 'All available dates'}`,
-                        ...FILTERS.filter((filter) => options[filter.key]?.length > 0).map((filter) =>
-                          `${filter.label}: ${summarizeSelectedValues(selections[filter.key] ?? options[filter.key], options[filter.key])}`,
-                        ),
-                        ...(groupBy === 'trend' ? [
-                          `Trend chart series: ${trendUsageSelection.map((usage) => usage === 'CONFIGURATOR' ? 'Config' : 'Manual').join(', ') || 'None'}`,
-                        ] : []),
-                        `Outlier filter: ${{ all: 'Include all values', zero: 'Exclude zero-value quotations', iqr: 'Exclude 1.5 IQR outliers', mad: 'Exclude Modified Z-Score (MAD) outliers', percentile: `Percentile range (${percentileTail}%–${100 - percentileTail}%)` }[outlierFilter]}`,
-                      ],
+                      number: 1,
                       kpis: [
                         { label: 'Quotations', value: formatCount(kpis.quotations), description: 'Unique SAP sales documents' },
                         { label: 'Total value · INR', value: formatMoney(kpis.totalInr, 'INR'), description: `${formatCount(kpis.convertedCount)} converted${kpis.currencies.length ? ` · not converted: ${kpis.currencies.join(', ')}` : ''}` },
@@ -2523,21 +2152,51 @@ function AppShell() {
                         ? `${trendTableRows.length.toLocaleString('en-IN')} ${activeTrendTableDimension === 'time' ? trendIntervalLabel.toLowerCase() + ' brackets' : 'groups'} · Config and Manual compared side by side`
                         : `${reportSummary.length.toLocaleString('en-IN')} ${CHART_GROUPS.find((group) => group.key === groupBy)?.label.toLowerCase() ?? 'report'} groups · values include converted INR only.`,
                       rows: groupBy === 'trend' ? trendTableRows : reportSummary,
+                      heatmap: materialUsageHeatmap,
                       snapshot: {
                         type: 'quotations',
                         rows,
                         selections,
-                        filterFields: Object.fromEntries(FILTERS.map((filter) => [filter.key, filter.rowKey])),
-                        filterLabels: Object.fromEntries(FILTERS.map((filter) => [filter.key, filter.label])),
+                        filterFields: Object.fromEntries([
+                          ...FILTERS.map((filter) => [filter.key, filter.rowKey]),
+                          ['currencies', 'currency'],
+                        ]),
+                        filterLabels: Object.fromEntries([
+                          ...FILTERS.map((filter) => [filter.key, filter.label]),
+                          ['currencies', 'Currency'],
+                        ]),
                         dateFrom,
                         dateTo,
                         groupBy,
+                        groupByOptions: [
+                          { key: 'trend', label: 'Trend analysis' },
+                          ...availableTrendTableDimensions.map(({ key, label, codeKey }) => ({
+                            key,
+                            label,
+                            ...(codeKey ? { codeKey } : {}),
+                          })),
+                        ],
                         trendTableDimension: activeTrendTableDimension,
                         tableDimensions: availableTrendTableDimensions.map(({ key, label, codeKey }) => ({
                           key,
                           label,
                           ...(codeKey ? { codeKey } : {}),
                         })),
+                        heatmapDimension: activeHeatmapDimension,
+                        heatmapDimensions: availableHeatmapDimensions.map(({ key, label, codeKey }) => ({
+                          key,
+                          label,
+                          ...(codeKey ? { codeKey } : {}),
+                        })),
+                        materialRows: materialColumn
+                          ? rawDataRows.map((row) => ({
+                            document: row.document,
+                            code: materialCodeColumn ? row.sourceValues?.[materialCodeColumn.sourceIndex] ?? '' : '',
+                            description: materialDescriptionColumn ? row.sourceValues?.[materialDescriptionColumn.sourceIndex] ?? '' : '',
+                            fallback: row.sourceValues?.[materialColumn.sourceIndex] ?? '',
+                            itemValue: itemValueColumn ? row.sourceValues?.[itemValueColumn.sourceIndex] ?? null : null,
+                          })).filter((row) => row.document)
+                          : [],
                         outlierFilter,
                         percentileTail,
                         trendInterval: activeTrendInterval,
@@ -2562,21 +2221,11 @@ function AppShell() {
                   }}
                   onPreview={() => setIsPrintPreviewOpen(true)}
                 />
-                <button
-                  className="button button-primary"
-                  disabled={isReading || isRestoring}
-                  onClick={() => inputRef.current?.click()}
-                  type="button"
-                >
-                  <Icon name="upload" size={16} /> Replace workbook
-                </button>
               </div>
             </section>
 
             <section aria-label="Presentation filters" className="presentation-filters">
-              {MASTER_FILTERS.filter(
-                (filter) => datasetType !== 'procurement' && options[filter.key]?.length,
-              ).map((filter) => (
+              {MASTER_FILTERS.filter((filter) => options[filter.key]?.length).map((filter) => (
                 <MultiSelect
                   key={filter.key}
                   label={filter.label}
@@ -2624,42 +2273,45 @@ function AppShell() {
             </section>
 
             <section aria-label="Dashboard filters" className="panel filter-panel">
-              <div className="filter-panel-title">
-                <div className="filter-title-mark"><span /><span /><span /></div>
-                <div><h2>Filters</h2><p>Refine your report</p></div>
-              </div>
-              <div className="filter-controls">
-                <label className="date-filter">
-                  <span>From</span>
-                  <span className="date-input">
-                    <Icon name="calendar" size={15} />
-                    <input
-                      aria-label="From date"
-                      max={bounds.max || undefined}
-                      min={bounds.min || undefined}
-                      onChange={(event) => setDateFrom(event.target.value)}
-                      type="date"
-                      value={dateFrom}
-                    />
+              <button
+                aria-controls="dashboard-filter-controls"
+                aria-expanded={filtersExpanded}
+                className="filter-panel-toggle"
+                onClick={() => setFiltersExpanded((expanded) => !expanded)}
+                type="button"
+              >
+                <span className="filter-panel-title" role="heading" aria-level="2">
+                  <span className="filter-title-mark"><span /><span /><span /></span>
+                  <span className="filter-panel-title-copy">
+                    <span className="filter-panel-title-text">Filters</span>
+                    <span className="filter-panel-title-description">Refine your report</span>
                   </span>
-                </label>
-                <label className="date-filter">
-                  <span>To</span>
-                  <span className="date-input">
-                    <Icon name="calendar" size={15} />
-                    <input
-                      aria-label="To date"
-                      max={bounds.max || undefined}
-                      min={bounds.min || undefined}
-                      onChange={(event) => setDateTo(event.target.value)}
-                      type="date"
-                      value={dateTo}
-                    />
-                  </span>
-                </label>
-                {FILTERS.filter(
-                  (filter) => datasetType !== 'procurement' && options[filter.key]?.length,
-                ).map((filter) => (
+                </span>
+                <span className="filter-panel-toggle-action">
+                  {filtersExpanded ? 'Hide filters' : 'Show filters'}
+                  <span className={`chevron${filtersExpanded ? ' is-open' : ''}`} aria-hidden="true" />
+                </span>
+              </button>
+              <div
+                className="filter-controls"
+                hidden={!filtersExpanded}
+                id="dashboard-filter-controls"
+              >
+                <DateFilterInput
+                  label="From"
+                  max={bounds.max}
+                  min={bounds.min}
+                  onChange={setDateFrom}
+                  value={dateFrom}
+                />
+                <DateFilterInput
+                  label="To"
+                  max={bounds.max}
+                  min={bounds.min}
+                  onChange={setDateTo}
+                  value={dateTo}
+                />
+                {FILTERS.filter((filter) => options[filter.key]?.length).map((filter) => (
                   <MultiSelect
                     key={filter.key}
                     label={filter.label}
@@ -2727,33 +2379,35 @@ function AppShell() {
                     </span>
                   )}
                 </label>
-                <button className="reset-button" onClick={resetFilters} type="button">
-                  <Icon name="close" size={14} /> Reset
-                </button>
-              </div>
-              <div aria-live="polite" className="filter-feedback">
-                {dateError ? (
-                  <span className="error-inline">{dateError}</span>
-                ) : (
-                  <span>{formatCount(filteredRows.length)} quotations in view</span>
-                )}
-                {outlierFilter !== 'all' && !dateError && (
-                  <span>
-                    {formatCount(selectedRows.length - filteredRows.length)} quotation(s) excluded
-                    {outlierFilter === 'iqr'
-                      ? ' · 1.5×IQR per currency'
-                      : outlierFilter === 'mad'
-                        ? ' · Modified Z-Score, 3.5 cutoff per currency'
-                        : ' · zero value'}
-                  </span>
-                )}
-                {outlierFilter === 'percentile' && !dateError && (
-                  <span className="percentile-range">
-                    Excluded below {percentileTail}th / above {100 - percentileTail}th percentile
-                    {percentileRangeSummary ? ` · value range: ${percentileRangeSummary}` : ''}
-                  </span>
-                )}
-                {!dateError && !dateTo && dateFrom && <span className="single-day-hint">Blank To date shows one day</span>}
+                <div className="filter-footer">
+                  <div aria-live="polite" className="filter-feedback">
+                    {dateError ? (
+                      <span className="error-inline">{dateError}</span>
+                    ) : (
+                      <span>{formatCount(filteredRows.length)} quotations in view</span>
+                    )}
+                    {outlierFilter !== 'all' && !dateError && (
+                      <span>
+                        {formatCount(selectedRows.length - filteredRows.length)} quotation(s) excluded
+                        {outlierFilter === 'iqr'
+                          ? ' · 1.5×IQR per currency'
+                          : outlierFilter === 'mad'
+                            ? ' · Modified Z-Score, 3.5 cutoff per currency'
+                            : ' · zero value'}
+                      </span>
+                    )}
+                    {outlierFilter === 'percentile' && !dateError && (
+                      <span className="percentile-range">
+                        Excluded below {percentileTail}th / above {100 - percentileTail}th percentile
+                        {percentileRangeSummary ? ` · value range: ${percentileRangeSummary}` : ''}
+                      </span>
+                    )}
+                    {!dateError && !dateTo && dateFrom && <span className="single-day-hint">Blank To date shows one day</span>}
+                  </div>
+                  <button className="reset-button" onClick={resetFilters} type="button">
+                    <Icon name="close" size={14} /> Reset
+                  </button>
+                </div>
               </div>
             </section>
 
@@ -2800,6 +2454,7 @@ function AppShell() {
                     <UsageTrendChart
                       formatValue={trendMetricMode === 'percent' ? (value) => `${value.toFixed(0)}%` : (value) => formatCount(value)}
                       series={trendSeries}
+                      transitionName="quotation-volume-chart"
                       wholeNumberScale={trendMetricMode === 'count'}
                       title={trendMetricMode === 'percent' ? 'Config vs Manual share' : 'Quotation volume'}
                       subtitle={trendMetricMode === 'percent'
@@ -2810,6 +2465,7 @@ function AppShell() {
                       currencyScale={trendMetricMode !== 'percent'}
                       formatValue={trendMetricMode === 'percent' ? (value) => `${value.toFixed(0)}%` : (value) => formatMoney(value, 'INR')}
                       series={trendValueSeries}
+                      transitionName="converted-quotation-value-chart"
                       title={trendMetricMode === 'percent' ? 'Config vs Manual value share' : 'Converted quotation value'}
                       subtitle={trendMetricMode === 'percent'
                         ? `Percentage of converted INR value in each ${trendIntervalLabel.toLowerCase()} bracket`
@@ -2910,7 +2566,7 @@ function AppShell() {
               </>
             ) : <section className="charts-section">
               <div className="section-heading">
-                <div><h2>{quotationReports.find((report) => report.groupBy === groupBy)?.title ?? 'Quotation report'}</h2><p>{quotationReports.find((report) => report.groupBy === groupBy)?.description ?? 'Quotation volume and converted value for the selected indicator'}</p></div>
+                <div><h2>Trend analysis</h2><p>{TREND_REPORT.description}</p></div>
               </div>
               <div className="chart-grid" aria-busy="false" aria-live="polite">
                 <PieChart
@@ -2960,7 +2616,7 @@ function AppShell() {
             </section>}
 
             <ReportInsightsSummary
-              reportTitle={groupBy === 'trend' ? 'Quotation trend analysis' : quotationReportTitle(groupBy)}
+              reportTitle="Quotation trend analysis"
               chartRules={groupBy === 'trend'
                 ? [
                   `The trend charts use ${trendIntervalLabel.toLowerCase()} date buckets and compare Config with Manual quotations.`,
@@ -2993,211 +2649,13 @@ function AppShell() {
                 { label: 'Sales organizations', definition: 'Distinct sales organizations among the filtered quotations.' },
               ]}
             />
-                    <ReportNavigation
-                      activeId={groupBy}
-                      onSelect={(item) => setGroupBy(item.id)}
-                      placement="bottom"
-                      reports={quotationReports.map((report) => ({ id: report.groupBy, title: report.title }))}
-                    />
                   </>
                 ) : (
                   <Navigate to="/" replace />
                 )
               }
             />
-            <Route
-              path="/steps"
-              element={
-                datasetType !== 'procurement' && rows.length ? (
-                  <section className="panel pipeline-panel page-section">
-                    <div className="section-heading">
-                      <div>
-                        <h2>Processing pipeline</h2>
-                        <p>Select the preprocessing steps you want to review before the report is generated.</p>
-                      </div>
-                      <span className="result-pill">{selectedSteps.length} selected</span>
-                    </div>
-                    <div className="pipeline-content">
-                      <div className="precheck-list">
-                        {PREPROCESSING_STEPS.map((step) => (
-                          <label className="precheck-item" key={step.id}>
-                            <input
-                              checked={selectedSteps.includes(step.id)}
-                              onChange={() => togglePreprocessingStep(step.id)}
-                              type="checkbox"
-                            />
-                            <span className="precheck-copy">
-                              <strong>{step.label}</strong>
-                              <small>{step.description}</small>
-                            </span>
-                          </label>
-                        ))}
-                      </div>
-                      <div className="pipeline-summary">
-                        <h3>Active steps</h3>
-                        {selectedSteps.length > 0 ? (
-                          <ul>
-                            {selectedSteps.map((stepId) => (
-                              <li key={stepId}>{PREPROCESSING_STEPS.find((step) => step.id === stepId)?.label}</li>
-                            ))}
-                          </ul>
-                        ) : (
-                          <p>No preprocessing steps selected.</p>
-                        )}
-                      </div>
-                    </div>
-                  </section>
-                ) : (
-                  <Navigate to="/" replace />
-                )
-              }
-            />
-            <Route
-              path="/raw-data"
-              element={
-                (datasetType === 'procurement' || rows.length) ? (
-                  <section className="panel preview-panel page-section">
-                    <div className="table-heading">
-                      <div>
-                        <h2>{datasetType === 'procurement' ? 'Procurement workbook data' : 'Workbook data'}</h2>
-                        <p>
-                          {datasetType === 'procurement'
-                            ? 'Inspect the original procurement workbook or its normalized fields.'
-                            : 'Compare the original workbook with the processed quotation dataset.'}
-                        </p>
-                      </div>
-                      <span className="result-pill">
-                        {rawDataView === 'raw'
-                          ? `${formatCount(visibleRawRows.length)} / ${formatCount(rawDataRows.length)} rows`
-                          : `${formatCount(datasetType === 'procurement' ? visibleRawRows.length : filteredRows.length)} processed rows`}
-                      </span>
-                    </div>
-                    <div className="raw-data-toolbar">
-                      <div className="view-toggle" role="tablist" aria-label="Data view selector">
-                        <button
-                          className={rawDataView === 'raw' ? 'is-active' : ''}
-                          onClick={() => setRawDataView('raw')}
-                          type="button"
-                        >
-                          Raw workbook
-                        </button>
-                        <button
-                          className={rawDataView === 'processed' ? 'is-active' : ''}
-                          onClick={() => setRawDataView('processed')}
-                          type="button"
-                        >
-                          Processed data
-                        </button>
-                      </div>
-                      <div className="raw-data-tools">
-                        <label className="search-box">
-                          <Icon name="search" size={16} />
-                          <input
-                            aria-label="Search raw data"
-                            onChange={(event) => setRawDataSearch(event.target.value)}
-                            placeholder="Search rows"
-                            type="search"
-                            value={rawDataSearch}
-                          />
-                        </label>
-                        <div className="raw-data-slicers">
-                          <select
-                            aria-label={datasetType === 'procurement' ? 'Filter by plant' : 'Filter by sales organization'}
-                            onChange={(event) => setRawDataSlicers((current) => ({ ...current, salesOrganization: event.target.value }))}
-                            value={rawDataSlicers.salesOrganization}
-                          >
-                            <option value="">{datasetType === 'procurement' ? 'All plants' : 'All organizations'}</option>
-                            {rawDataOptions.salesOrganization.map((value) => (
-                              <option key={value} value={value}>{value}</option>
-                            ))}
-                          </select>
-                          <select
-                            aria-label={datasetType === 'procurement' ? 'Filter by material group' : 'Filter by usage group'}
-                            onChange={(event) => setRawDataSlicers((current) => ({ ...current, usage: event.target.value }))}
-                            value={rawDataSlicers.usage}
-                          >
-                            <option value="">{datasetType === 'procurement' ? 'All material groups' : 'All usages'}</option>
-                            {rawDataOptions.usage.map((value) => (
-                              <option key={value} value={value}>{value}</option>
-                            ))}
-                          </select>
-                          <select
-                            aria-label="Filter by currency"
-                            onChange={(event) => setRawDataSlicers((current) => ({ ...current, currency: event.target.value }))}
-                            value={rawDataSlicers.currency}
-                          >
-                            <option value="">All currencies</option>
-                            {rawDataOptions.currency.map((value) => (
-                              <option key={value} value={value}>{value}</option>
-                            ))}
-                          </select>
-                        </div>
-                        <button
-                          className="button button-outline"
-                          onClick={() => {
-                            setRawDataSearch('')
-                            setRawDataSlicers({ salesOrganization: '', usage: '', currency: '' })
-                          }}
-                          type="button"
-                        >
-                          Clear filters
-                        </button>
-                      </div>
-                    </div>
-                    <div className="table-scroll preview-scroll raw-data-grid">
-                      <table>
-                        <thead>
-                          <tr>
-                            {displayedDataColumns.map((column) => (
-                              <th key={column.key}>
-                                <button
-                                  className="sort-header"
-                                  onClick={() =>
-                                    setRawDataSort((current) => ({
-                                      key: column.key,
-                                      direction: current.key === column.key && current.direction === 'asc' ? 'desc' : 'asc',
-                                    }))
-                                  }
-                                  type="button"
-                                >
-                                  <span>{column.label}</span>
-                                  {rawDataSort.key === column.key && (
-                                    <span className="sort-indicator">{rawDataSort.direction === 'asc' ? '↑' : '↓'}</span>
-                                  )}
-                                </button>
-                              </th>
-                            ))}
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {visibleDataTableRows.map((row, index) => (
-                            <tr key={rawDataView === 'raw' ? `${row.document || 'row'}-${row.rowNumber ?? index}` : `${row.document}-${row.salesOrganization}-${row.usage}-${row.currency}-${index}`}>
-                              {displayedDataColumns.map((column) => (
-                                <td key={column.key}>
-                                  {getDataCellValue(row, column, rawDataView, datasetType)}
-                                </td>
-                              ))}
-                            </tr>
-                          ))}
-                          {rawDataTableRows.length === 0 && (
-                            <tr><td className="empty-table" colSpan={displayedDataColumns.length}>No matching rows found.</td></tr>
-                          )}
-                        </tbody>
-                      </table>
-                    </div>
-                    {visibleDataTableRows.length < rawDataTableRows.length && (
-                      <div className="table-more">
-                        <span>Showing {formatCount(visibleDataTableRows.length)} of {formatCount(rawDataTableRows.length)} rows</span>
-                        <button className="button button-outline" onClick={() => setVisibleRawDataCount((count) => count + 100)} type="button">Show 100 more</button>
-                      </div>
-                    )}
-                  </section>
-                ) : (
-                  <Navigate to="/" replace />
-                )
-              }
-            />
-            <Route path="*" element={<Navigate to="/" replace />} />
+            <Route path="*" element={<Navigate to={rows.length ? '/dashboard' : '/'} replace />} />
           </Routes>
           </ReportErrorBoundary>
         )}
@@ -3210,11 +2668,12 @@ function AppShell() {
           </div>
         )}
 
-        <footer className="app-footer">
-          <span><b>Config Usage Dashboard</b> · SAP reporting</span>
-          <span><i /> Your spreadsheet stays on this device</span>
-        </footer>
       </main>
+
+      <footer className="app-footer">
+        <span>© {new Date().getFullYear()} Quotation Trend Analysis</span>
+        <span>Your workbook stays in this browser.</span>
+      </footer>
 
       <input
         aria-label="Upload an XLSX workbook"
@@ -3226,6 +2685,7 @@ function AppShell() {
       <PrintPreviewDialog
         onClose={() => setIsPrintPreviewOpen(false)}
         open={isPrintPreviewOpen}
+        tables={reportTables}
       />
       {showBackToTop && <button
         aria-label="Back to top"

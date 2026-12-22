@@ -54,23 +54,14 @@ async function runWorkbookTransaction(mode, action) {
   })
 }
 
-export async function saveWorkbook(file, sheetName, datasetType = 'quotation', parsedWorkbook) {
+export async function saveWorkbook(file, sheetName, datasetType = 'quotation') {
   const metadata = {
     name: file.name,
     size: file.size,
+    lastModified: file.lastModified,
     type: file.type,
     sheetName,
     datasetType,
-  }
-
-  if (parsedWorkbook && file.size >= 512_000) {
-    try {
-      return await runWorkbookTransaction('readwrite', (store) =>
-        store.put({ ...metadata, parsedCacheVersion: PARSED_CACHE_VERSION, parsedWorkbook }, WORKBOOK_KEY),
-      )
-    } catch {
-      // Large parsed caches can exceed the browser's available storage; keep the source file as a fallback.
-    }
   }
 
   return runWorkbookTransaction('readwrite', (store) =>
@@ -131,5 +122,6 @@ export function createWorkbookFile(savedWorkbook) {
 
   return new File([savedWorkbook.blob], savedWorkbook.name, {
     type: savedWorkbook.type || savedWorkbook.blob.type,
+    lastModified: savedWorkbook.lastModified ?? 0,
   })
 }

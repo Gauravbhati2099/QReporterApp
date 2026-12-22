@@ -1,4 +1,4 @@
-import { getChartColor } from './chartColors'
+import { getChartColor } from './chartColors.js'
 
 export async function exportRowsToExcel(rows, columns, fileName) {
   const XLSX = await import('xlsx')
@@ -13,6 +13,51 @@ export async function exportRowsToExcel(rows, columns, fileName) {
   ])
   const workbook = XLSX.utils.book_new()
   XLSX.utils.book_append_sheet(workbook, worksheet, 'Report')
+  XLSX.writeFile(workbook, `${fileName}.xlsx`)
+}
+
+export function createTablesWorkbook(tables, XLSX) {
+  const workbook = XLSX.utils.book_new()
+  const usedSheetNames = new Set()
+  const safeCell = (value) => typeof value === 'string' && /^[\s]*[=+\-@]/.test(value)
+    ? `'${value}`
+    : value ?? ''
+
+  for (const [index, table] of tables.entries()) {
+    if (!Array.isArray(table.columns) || !Array.isArray(table.rows)) {
+      throw new Error(`The "${table.title || 'report'}" table is incomplete and cannot be exported.`)
+    }
+
+    const baseName = String(table.sheetName || `Sheet ${index + 1}`)
+      .replace(/[\\/?*:[\]]/g, ' ')
+      .trim()
+      .slice(0, 31) || `Sheet ${index + 1}`
+    let sheetName = baseName
+    let suffix = 2
+    while (usedSheetNames.has(sheetName.toLowerCase())) {
+      const ending = ` ${suffix}`
+      sheetName = `${baseName.slice(0, 31 - ending.length)}${ending}`
+      suffix += 1
+    }
+    usedSheetNames.add(sheetName.toLowerCase())
+
+    const rows = table.footerRow ? [...table.rows, table.footerRow] : table.rows
+    const worksheet = XLSX.utils.aoa_to_sheet([
+      table.columns.map((column) => column.label),
+      ...rows.map((row) => table.columns.map((column) => safeCell(column.getValue(row)))),
+    ])
+    XLSX.utils.book_append_sheet(workbook, worksheet, sheetName)
+  }
+
+  if (!tables.length) {
+    throw new Error('There are no report tables to export.')
+  }
+  return workbook
+}
+
+export async function exportTablesToExcel(tables, fileName) {
+  const XLSX = await import('xlsx')
+  const workbook = createTablesWorkbook(tables, XLSX)
   XLSX.writeFile(workbook, `${fileName}.xlsx`)
 }
 
@@ -81,11 +126,16 @@ function buildQuotationSnapshotScript() {
       '</span><input id="' + id + '" type="date" value="' + escape(value || '') + '"></label>';
     const tableDimensions = data.tableDimensions || [];
     const tableLabels = Object.fromEntries(tableDimensions.map(item => [item.key, item.label]));
+    const groupByOptions = data.groupByOptions || [{ key: 'trend', label: 'Trend analysis' }];
+    const heatmapDimensions = data.heatmapDimensions || [];
+    let reportGroup = data.groupBy || 'trend';
     let tableDimension = data.trendTableDimension || 'time';
+    let heatmapDimension = data.heatmapDimension || heatmapDimensions[0]?.key || '';
     let interval = data.trendInterval || 'week';
     let metricMode = data.trendMetricMode || 'count';
     let selectedSeries = data.trendUsageSelection || ['CONFIGURATOR', 'MANUAL'];
     let page = 0;
+    let visibleHeatmapRows = 100;
     let sort = { column: 0, direction: 1 };
     const pageSize = 25;
 
@@ -120,12 +170,13 @@ function buildQuotationSnapshotScript() {
       );
       const from = document.getElementById('live-from').value;
       const to = document.getElementById('live-to').value;
-      const end = to || from;
       let rows = source.filter(row =>
-        Object.entries(data.filterFields || {}).every(([key, field]) =>
-          (values[key] || []).includes(String(row[field] ?? '').trim())) &&
+        Object.entries(data.filterFields || {}).every(([key, field]) => {
+          if (!data.options?.[key]?.length) return true;
+          return (values[key] || []).includes(String(row[field] ?? '').trim());
+        }) &&
         (!from || row.date >= from) &&
-        (!end || row.date <= end));
+        (!to || row.date <= to));
 
       const method = values.outlier?.[0] || 'all';
       const tail = Math.min(49, Math.max(0, Number(document.getElementById('live-tail').value) || 0));
@@ -203,50 +254,126 @@ function buildQuotationSnapshotScript() {
       return [...groups.values()];
     }
 
-    function renderChart(rows) {
-      const points = groupedRows(rows, 'time').sort((a, b) => a.key.localeCompare(b.key));
+    function renderLineChart(points, field, title, isCurrency) {
+      const width = 760;
+      const height = 300;
+      const left = 64;
+      const right = 18;
+      const top = 18;
+      const bottom = 38;
+      const plotWidth = width - left - right;
+      const plotHeight = height - top - bottom;
       const series = [
-        { key: 'CONFIGURATOR', label: 'Config', color: '#3455a6', count: 'configCount', value: 'configValue' },
-        { key: 'MANUAL', label: 'Manual', color: '#ba6037', count: 'manualCount', value: 'manualValue' },
+        { key: 'CONFIGURATOR', label: 'Config', color: '#914a2d', valueKey: field === 'count' ? 'configCount' : 'configValue' },
+        { key: 'MANUAL', label: 'Manual', color: '#3455a6', valueKey: field === 'count' ? 'manualCount' : 'manualValue' },
       ].filter(item => selectedSeries.includes(item.key));
-      const charts = [
-        { title: metricMode === 'percent' ? 'Config vs Manual quotation share' : 'Config vs Manual quotation count', field: 'count' },
-        { title: metricMode === 'percent' ? 'Config vs Manual converted value share' : 'Config vs Manual converted INR value', field: 'value' },
-      ];
-      const content = charts.map(chart => {
-        const totals = points.map(point => chart.field === 'count'
+      const valueFor = (point, item) => {
+        const raw = point[item.valueKey];
+        if (metricMode !== 'percent') return raw;
+        const total = field === 'count'
           ? point.configCount + point.manualCount
-          : point.configValue + point.manualValue);
-        const max = metricMode === 'percent' ? 100 : Math.max(0, ...points.flatMap(point =>
-          series.map(item => point[item[chart.field]])));
-        const bars = series.flatMap(item => points.map(point => {
-          const total = chart.field === 'count'
-            ? point.configCount + point.manualCount
-            : point.configValue + point.manualValue;
-          const raw = point[item[chart.field]];
-          const value = metricMode === 'percent' ? (total ? raw / total * 100 : 0) : raw;
-          const label = metricMode === 'percent' ? value.toFixed(1) + '%' :
-            chart.field === 'count' ? count(value) : money(value);
-          return '<div class="bar-entry"><div class="bar-meta"><span>' +
-            escape(point.label + ' · ' + item.label) + '</span><b>' + label +
-            '</b></div><div class="bar-track"><span class="bar-fill" style="width:' +
-            (max ? Math.abs(value) / max * 100 : 0) + '%;background-color:' +
-            item.color + '"></span></div></div>';
-        })).join('');
-        return '<article class="panel chart-panel"><h3>' + chart.title +
+          : point.configValue + point.manualValue;
+        return total ? raw / total * 100 : 0;
+      };
+      const maximum = metricMode === 'percent'
+        ? 100
+        : Math.max(0, ...points.flatMap(point => series.map(item => valueFor(point, item))));
+      const axisMaximum = maximum || 1;
+      const x = index => left + (points.length < 2 ? plotWidth / 2 : index / (points.length - 1) * plotWidth);
+      const y = value => top + plotHeight - value / axisMaximum * plotHeight;
+      const grid = Array.from({ length: 5 }, (_, index) => {
+        const value = axisMaximum * (4 - index) / 4;
+        const axisLabel = metricMode === 'percent'
+          ? value.toFixed(0) + '%'
+          : isCurrency ? money(value) : count(value);
+        const lineY = top + plotHeight * index / 4;
+        return '<g><line x1="' + left + '" x2="' + (width - right) +
+          '" y1="' + lineY + '" y2="' + lineY +
+          '" class="trend-grid-line"></line><text x="' + (left - 8) +
+          '" y="' + (lineY + 4) + '" text-anchor="end" class="trend-axis">' +
+          escape(axisLabel) + '</text></g>';
+      }).join('');
+      const lines = series.map(item => {
+        const values = points.map(point => valueFor(point, item));
+        const path = values.map((value, index) =>
+          (index ? 'L' : 'M') + ' ' + x(index).toFixed(1) + ' ' + y(value).toFixed(1),
+        ).join(' ');
+        const markers = values.map((value, index) => '<circle cx="' + x(index) +
+          '" cy="' + y(value) + '" r="4" fill="' + item.color +
+          '" stroke="#fff" stroke-width="2"><title>' + escape(item.label + ' · ' +
+          points[index].label + ': ' + (metricMode === 'percent' ? value.toFixed(1) + '%' :
+            isCurrency ? money(value) : count(value))) + '</title></circle>').join('');
+        return '<g><path d="' + path + '" fill="none" stroke="' + item.color +
+          '" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"></path>' +
+          markers + '</g>';
+      }).join('');
+      const labelCount = Math.min(points.length, Math.max(2, Math.floor(plotWidth / 100)));
+      const labelIndexes = labelCount <= 1
+        ? points.length ? [0] : []
+        : [...new Set(Array.from({ length: labelCount }, (_, index) =>
+          Math.round(index * (points.length - 1) / (labelCount - 1))))];
+      const labels = labelIndexes.map(index => '<text x="' + x(index) + '" y="' +
+        (height - 8) + '" text-anchor="' + (index === 0 ? 'start' :
+          index === points.length - 1 ? 'end' : 'middle') + '" class="trend-axis">' +
+        escape(points[index].label) + '</text>').join('');
+      const legend = series.map(item => '<span class="trend-legend-item"><i style="background:' +
+        item.color + '"></i>' + item.label + '</span>').join('');
+      return '<article class="panel trend-panel"><h3>' + escape(title) +
+        '</h3><div class="trend-legend">' + legend + '</div><div class="export-line-chart">' +
+        '<svg viewBox="0 0 ' + width + ' ' + height + '" role="img" aria-label="' +
+        escape(title) + '">' + grid + lines + labels + '</svg></div></article>';
+    }
+
+    function renderChart(rows) {
+      const host = document.getElementById('snapshot-chart-data');
+      if (reportGroup === 'trend') {
+        const points = groupedRows(rows, 'time').sort((a, b) => a.key.localeCompare(b.key));
+        const countTitle = metricMode === 'percent' ? 'Config vs Manual quotation share' : 'Quotation volume';
+        const valueTitle = metricMode === 'percent' ? 'Config vs Manual value share' : 'Converted quotation value';
+        host.innerHTML = '<h2>Quotation activity over time</h2><p>' + count(rows.length) +
+          ' filtered quotations · ' + count(points.length) + ' time brackets</p>' +
+          '<div class="trend-export-grid">' +
+          renderLineChart(points, 'count', countTitle, false) +
+          renderLineChart(points, 'value', valueTitle, true) + '</div>';
+        return;
+      }
+
+      const dimension = tableDimensions.find(item => item.key === reportGroup);
+      const label = dimension?.label || reportGroup;
+      const points = groupedRows(rows, reportGroup)
+        .sort((a, b) => b.configCount + b.manualCount - a.configCount - a.manualCount);
+      const makeBars = (kind, title) => {
+        const valueFor = point => kind === 'count'
+          ? point.configCount + point.manualCount
+          : point.configValue + point.manualValue;
+        const entries = points.slice(0, 10);
+        const maximum = Math.max(0, ...entries.map(valueFor));
+        const bars = entries.map((point, index) => {
+          const value = valueFor(point);
+          const shareTotal = points.reduce((sum, item) => sum + valueFor(item), 0);
+          return '<div class="bar-entry"><div class="bar-meta"><span class="bar-label">' +
+            escape(point.label) + '</span><b>' + escape(kind === 'count' ? count(value) : money(value)) +
+            ' · ' + (shareTotal ? (value / shareTotal * 100).toFixed(1) : '0.0') +
+            '%</b></div><div class="bar-track"><span class="bar-fill" style="width:' +
+            (maximum ? value / maximum * 100 : 0) + '%;background-color:' +
+            ['#914a2d', '#3455a6', '#159777', '#7759cc', '#df8b36'][index % 5] +
+            '"></span></div></div>';
+        }).join('');
+        return '<article class="panel chart-panel"><h3>' + escape(title) +
           '</h3><div class="bar-list">' + (bars || '<p>No data for this selection.</p>') +
           '</div></article>';
-      }).join('');
-      document.getElementById('snapshot-chart-data').innerHTML =
-        '<h2>Quotation activity over time</h2><p>' + count(rows.length) +
-        ' filtered quotations · ' + count(points.length) + ' time brackets</p>' +
-        '<div class="chart-grid quotation-charts">' + content + '</div>';
+      };
+      host.innerHTML = '<h2>Performance breakdown</h2><p>Filtered quotations grouped by ' +
+        escape(label) + ' · top 10 groups shown</p><div class="chart-grid quotation-charts">' +
+        makeBars('count', 'Quotation volume') +
+        makeBars('value', 'Converted INR value') + '</div>';
     }
 
     function renderTable(rows) {
-      const points = groupedRows(rows);
+      const dimension = reportGroup === 'trend' ? tableDimension : reportGroup;
+      const points = groupedRows(rows, dimension);
       const columns = [
-        { label: tableDimension === 'time' ? 'Time bracket' : tableLabels[tableDimension] || 'Group', key: 'label' },
+        { label: dimension === 'time' ? 'Time bracket' : tableLabels[dimension] || 'Group', key: 'label' },
         { label: 'Config quotations', key: 'configCount' },
         { label: 'Manual quotations', key: 'manualCount' },
         { label: 'Config value (INR)', key: 'configValue' },
@@ -266,6 +393,13 @@ function buildQuotationSnapshotScript() {
       const pages = Math.max(1, Math.ceil(matching.length / pageSize));
       page = Math.min(page, pages - 1);
       const table = document.getElementById('snapshot-table');
+      const tableSection = table.closest('.table-section');
+      tableSection.querySelector('.snapshot-toolbar h2').textContent =
+        reportGroup === 'trend'
+          ? 'Quotation trend'
+          : (tableLabels[dimension] || 'Quotation') + ' comparison';
+      tableSection.querySelector('.snapshot-toolbar p').textContent =
+        count(points.length) + ' groups · Config and Manual counts and converted INR';
       table.tHead.innerHTML = '<tr>' + columns.map((column, index) =>
         '<th><button class="sort-column" data-sort-column="' + index +
         '" type="button">' + escape(column.label) + ' <span aria-hidden="true">↕</span></button></th>',
@@ -292,8 +426,177 @@ function buildQuotationSnapshotScript() {
         }));
     }
 
+    function parseAmount(value) {
+      if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+      const text = String(value ?? '').trim();
+      if (!text) return null;
+      const negative = text.startsWith('(') && text.endsWith(')');
+      const amount = Number(text.replace(/[(),₹$€£]/g, '').replace(/\\s/g, '').replace(/,/g, ''));
+      return Number.isFinite(amount) ? (negative ? -amount : amount) : null;
+    }
+
+    function renderHeatmap(rows) {
+      const section = document.getElementById('snapshot-heatmap');
+      if (!section) return;
+      const dimension = heatmapDimensions.find(item => item.key === heatmapDimension);
+      section.hidden = reportGroup !== 'trend' || !dimension;
+      if (section.hidden) return;
+
+      const groups = new Map();
+      const addQuotation = (key, label, quotation, itemValue = null) => {
+        const group = groups.get(key) || {
+          key,
+          label,
+          CONFIGURATOR: { documents: new Set(), inr: 0, convertedItems: 0 },
+          MANUAL: { documents: new Set(), inr: 0, convertedItems: 0 },
+        };
+        const usage = quotation.usage === 'CONFIGURATOR' ? 'CONFIGURATOR' : 'MANUAL';
+        group[usage].documents.add(String(quotation.document));
+        if (dimension.key === 'material') {
+          const exchangeRate = quotation.currency === 'INR'
+            ? 1
+            : Number.isFinite(quotation.inr) && Number.isFinite(quotation.amount) &&
+              quotation.amount !== 0
+              ? quotation.inr / quotation.amount
+              : null;
+          const value = parseAmount(itemValue);
+          if (value != null && exchangeRate != null) {
+            group[usage].inr += value * exchangeRate;
+            group[usage].convertedItems += 1;
+          }
+        } else if (quotation.inr != null) {
+          group[usage].inr += quotation.inr;
+          group[usage].convertedItems += 1;
+        }
+        groups.set(key, group);
+      };
+
+      if (dimension.key === 'material') {
+        const selected = new Map(rows.map(row => [String(row.document), row]));
+        for (const sourceRow of data.materialRows || []) {
+          const quotation = selected.get(String(sourceRow.document));
+          if (!quotation) continue;
+          const code = String(sourceRow.code ?? '').trim();
+          const description = String(sourceRow.description ?? '').trim();
+          const fallback = String(sourceRow.fallback ?? '').trim();
+          const key = code || description || fallback || 'Unspecified';
+          const label = code && description ? description + ' (' + code + ')' :
+            code || description || fallback || 'Unspecified';
+          addQuotation(key, label, quotation, sourceRow.itemValue);
+        }
+      } else {
+        for (const quotation of rows) {
+          const rawDescription = String(quotation[dimension.key] ?? '').trim();
+          const rawCode = dimension.codeKey ? String(quotation[dimension.codeKey] ?? '').trim() : '';
+          const key = rawCode || rawDescription || 'Unspecified';
+          const label = rawDescription && rawCode && rawDescription !== rawCode
+            ? rawDescription + ' (' + rawCode + ')'
+            : rawDescription || rawCode || 'Unspecified';
+          addQuotation(key, label, quotation);
+        }
+      }
+
+      const entries = [...groups.values()].map(group => {
+        const CONFIGURATOR = {
+          count: group.CONFIGURATOR.documents.size,
+          inr: group.CONFIGURATOR.inr,
+          convertedItems: group.CONFIGURATOR.convertedItems,
+        };
+        const MANUAL = {
+          count: group.MANUAL.documents.size,
+          inr: group.MANUAL.inr,
+          convertedItems: group.MANUAL.convertedItems,
+        };
+        return {
+          label: group.label,
+          CONFIGURATOR,
+          MANUAL,
+          total: {
+            count: CONFIGURATOR.count + MANUAL.count,
+            inr: CONFIGURATOR.inr + MANUAL.inr,
+            convertedItems: CONFIGURATOR.convertedItems + MANUAL.convertedItems,
+          },
+        };
+      }).sort((left, right) => right.total.count - left.total.count ||
+        left.label.localeCompare(right.label, undefined, { numeric: true, sensitivity: 'base' }));
+      const totals = ['CONFIGURATOR', 'MANUAL'].reduce((result, usage) => {
+        result[usage] = entries.reduce((sum, entry) => ({
+          count: sum.count + entry[usage].count,
+          inr: sum.inr + entry[usage].inr,
+          convertedItems: sum.convertedItems + entry[usage].convertedItems,
+        }), { count: 0, inr: 0, convertedItems: 0 });
+        return result;
+      }, {});
+      totals.total = ['CONFIGURATOR', 'MANUAL'].reduce((sum, usage) => ({
+        count: sum.count + totals[usage].count,
+        inr: sum.inr + totals[usage].inr,
+        convertedItems: sum.convertedItems + totals[usage].convertedItems,
+      }), { count: 0, inr: 0, convertedItems: 0 });
+
+      const query = document.getElementById('snapshot-heatmap-search').value.trim().toLowerCase();
+      const matching = entries.filter(row => row.label.toLowerCase().includes(query));
+      const visible = matching.slice(0, visibleHeatmapRows);
+      const maxCount = Math.max(0, ...entries.map(row => row.total.count));
+      const maxValue = Math.max(0, ...entries.map(row => Math.abs(row.total.inr)));
+      const makeCell = (value, rowTotal, seriesTotal, color, isMoney, convertedItems) => {
+        const maximum = isMoney ? maxValue : maxCount;
+        const intensity = maximum ? Math.min(1, Math.abs(value) / maximum) : 0;
+        const rowShare = rowTotal ? Math.abs(value) / Math.abs(rowTotal) * 100 : 0;
+        const seriesShare = seriesTotal ? Math.abs(value) / Math.abs(seriesTotal) * 100 : 0;
+        const display = isMoney
+          ? convertedItems ? money(value) : '—'
+          : count(value);
+        return '<td style="background-color:rgba(' + color + ',' +
+          (0.06 + intensity * 0.24).toFixed(3) + ')"><strong>' + escape(display) +
+          '</strong><small>' + rowShare.toFixed(1) + '% of group · ' +
+          seriesShare.toFixed(1) + '% of total</small></td>';
+      };
+      const colorByUsage = { CONFIGURATOR: '52,85,166', MANUAL: '186,96,55' };
+      const body = visible.map(row => '<tr><th>' + escape(row.label) + '</th>' +
+        ['CONFIGURATOR', 'MANUAL'].map(usage => makeCell(
+          row[usage].count, row.total.count, totals[usage].count,
+          colorByUsage[usage], false, row[usage].convertedItems,
+        )).join('') +
+        makeCell(row.total.count, row.total.count, totals.total.count,
+          '110,117,129', false, row.total.convertedItems) +
+        ['CONFIGURATOR', 'MANUAL'].map(usage => makeCell(
+          row[usage].inr, row.total.inr, totals[usage].inr,
+          colorByUsage[usage], true, row[usage].convertedItems,
+        )).join('') +
+        makeCell(row.total.inr, row.total.inr, totals.total.inr,
+          '110,117,129', true, row.total.convertedItems) + '</tr>').join('');
+
+      document.getElementById('snapshot-heatmap-title').textContent =
+        dimension.label + ' usage heatmap';
+      document.getElementById('snapshot-heatmap-dimension').textContent = dimension.label;
+      document.getElementById('snapshot-heatmap-summary').textContent =
+        count(matching.length) + ' groups · ' + count(rows.length) + ' filtered quotations';
+      document.getElementById('snapshot-heatmap-body').innerHTML = body ||
+        '<tr><td colspan="7">No heatmap groups match the active filters.</td></tr>';
+      document.getElementById('snapshot-heatmap-footer').innerHTML =
+        '<tr><th>All ' + escape(dimension.label.toLowerCase()) + ' groups</th>' +
+        ['CONFIGURATOR', 'MANUAL'].map(usage => '<td><strong>' +
+          count(totals[usage].count) + '</strong></td>').join('') +
+        '<td><strong>' + count(totals.total.count) + '</strong></td>' +
+        ['CONFIGURATOR', 'MANUAL'].map(usage => '<td><strong>' +
+          (totals[usage].convertedItems ? escape(money(totals[usage].inr)) : '—') +
+          '</strong></td>').join('') +
+        '<td><strong>' + (totals.total.convertedItems ?
+          escape(money(totals.total.inr)) : '—') + '</strong></td></tr>';
+      const more = document.getElementById('snapshot-heatmap-more');
+      more.hidden = visible.length >= matching.length;
+      more.textContent = 'Show more groups (' + count(matching.length - visible.length) + ' remaining)';
+    }
+
     function update() {
       const rows = filterRows();
+      const tableGrouping = controls.querySelector('[data-live-filter="tableGrouping"]');
+      tableGrouping.disabled = reportGroup !== 'trend';
+      if (reportGroup === 'trend') tableGrouping.value = tableDimension;
+      for (const key of ['tableGrouping', 'interval', 'trendMeasure', 'series', 'heatmapDimension']) {
+        const field = controls.querySelector('[data-live-filter="' + key + '"]');
+        if (field) field.closest('label').hidden = reportGroup !== 'trend';
+      }
       const converted = rows.filter(row => row.inr != null);
       const total = converted.reduce((sum, row) => sum + row.inr, 0);
       const kpis = [
@@ -310,9 +613,57 @@ function buildQuotationSnapshotScript() {
         '<li>' + count(converted.length) + ' quotations contribute to converted INR values.</li>';
       renderChart(rows);
       renderTable(rows);
+      renderHeatmap(rows);
+    }
+
+    function initStandaloneChrome() {
+      const style = document.createElement('style');
+      style.textContent = [
+        ':root{color-scheme:light;--export-page:#f7f4ee;--export-surface:#fdfbf7;--export-soft:#efe9df;--export-border:#e7e1d7;--export-text:#39342d;--export-strong:#1f1b16;--export-muted:#716a60;--export-accent:#914a2d}',
+        'html[data-theme="dark"]{color-scheme:dark;--export-page:#161513;--export-surface:#1c1a18;--export-soft:#262421;--export-border:#38352f;--export-text:#d6d0c5;--export-strong:#f0e9dd;--export-muted:#aaa398;--export-accent:#d28a65}',
+        'body{background:var(--export-page);color:var(--export-text)}',
+        '.report-header h1,.section-title h2,.filters-section h2,.table-section h2,.insights h2{color:var(--export-strong)}',
+        '.panel,.live-chart,.filters span,.active-filter-list li{border-color:var(--export-border);background:var(--export-surface);color:var(--export-text)}',
+        '.kpi>span,.report-header p,.section-title p,.filters-section p,.table-section p,.insights p,.note,.footer{color:var(--export-muted)}',
+        '.snapshot-controls{margin-top:16px}.snapshot-filter{color:var(--export-muted)}',
+        '.snapshot-filter input,.snapshot-filter select,.snapshot-toolbar button,.sort-column{border-color:var(--export-border);background:var(--export-surface);color:var(--export-text)}',
+        'th{border-color:var(--export-border);background:var(--export-soft);color:var(--export-text)}',
+        'td{border-color:var(--export-border)}',
+        '.trend-grid-line{stroke:var(--export-border)}.trend-axis{fill:var(--export-muted)}',
+        '.snapshot-app-toolbar{position:sticky;z-index:5;top:0;display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px max(24px,calc((100vw - 1600px)/2));border-bottom:1px solid var(--export-border);background:var(--export-surface)}',
+        '.snapshot-app-brand{display:flex;align-items:center;gap:10px;color:var(--export-strong);font-weight:700;text-decoration:none}',
+        '.snapshot-app-brand-mark{display:grid;width:34px;height:34px;place-items:center;border-radius:10px;background:var(--export-accent);color:#fff}',
+        '.snapshot-app-actions{display:flex;gap:8px}.snapshot-app-actions button,.snapshot-heatmap-more{min-height:36px;padding:7px 12px;border:1px solid var(--export-border);border-radius:8px;background:var(--export-surface);color:var(--export-text);font:inherit;cursor:pointer}',
+        '.snapshot-app-actions button:hover,.snapshot-heatmap-more:hover{border-color:var(--export-accent)}',
+        '.snapshot-heatmap-section td small{display:block;margin-top:3px;color:var(--export-muted);font-size:10px}',
+        '.snapshot-heatmap-section[hidden]{display:none}',
+        '@media(max-width:600px){.snapshot-app-toolbar{align-items:flex-start;flex-direction:column;padding:12px 16px}.snapshot-app-actions{flex-wrap:wrap}main{width:calc(100% - 24px)}}',
+        '@media print{.snapshot-app-toolbar{position:static;padding:8px 0;border:0;background:#fff}.snapshot-app-actions button:not(#snapshot-print-button),.snapshot-controls,.snapshot-toolbar button,.snapshot-heatmap-more{display:none!important}body,html[data-theme="dark"] body{background:#fff!important;color:#111!important}.panel,.live-chart{background:#fff!important;color:#111!important;box-shadow:none!important}main{width:100%;padding:0}.table-section,.trend-panel,.chart-panel{break-inside:avoid}th{position:static}}',
+      ].join('');
+      document.head.append(style);
+
+      const toolbar = document.createElement('header');
+      toolbar.className = 'snapshot-app-toolbar';
+      toolbar.innerHTML = '<a class="snapshot-app-brand" href="#report-top">' +
+        '<span class="snapshot-app-brand-mark" aria-hidden="true">Q</span>' +
+        '<span>Quotation Trend Analysis</span></a><div class="snapshot-app-actions">' +
+        '<button id="snapshot-reset-report" type="button">Reset filters</button>' +
+        '<button id="snapshot-theme-toggle" type="button" aria-pressed="false">Dark mode</button>' +
+        '<button id="snapshot-print-button" type="button">Print / Save PDF</button></div>';
+      document.body.prepend(toolbar);
+      document.querySelector('main')?.setAttribute('id', 'report-top');
+      document.getElementById('snapshot-theme-toggle').addEventListener('click', event => {
+        const isDark = document.documentElement.dataset.theme !== 'dark';
+        document.documentElement.dataset.theme = isDark ? 'dark' : 'light';
+        event.currentTarget.setAttribute('aria-pressed', String(isDark));
+        event.currentTarget.textContent = isDark ? 'Light mode' : 'Dark mode';
+      });
+      document.getElementById('snapshot-print-button').addEventListener('click', () => window.print());
+      document.getElementById('snapshot-reset-report').addEventListener('click', () => location.reload());
     }
 
     function init() {
+      initStandaloneChrome();
       const filters = Object.entries(data.options || {})
         .filter(([, values]) => Array.isArray(values) && values.length)
         .map(([key, values]) => optionField(
@@ -327,22 +678,39 @@ function buildQuotationSnapshotScript() {
         ...tableDimensions,
       ];
       controls.innerHTML = filters +
+        optionField('Report view', 'grouping', groupByOptions.map(item => item.key),
+          reportGroup, false, Object.fromEntries(groupByOptions.map(item => [item.key, item.label]))) +
         optionField('Group trend table by', 'tableGrouping', tableOptions.map(item => item.key),
           tableDimension, false, Object.fromEntries(tableOptions.map(item => [item.key, item.label]))) +
         optionField('Time bracket', 'interval', ['week', 'month', 'quarter', 'year'], interval) +
         optionField('Trend measure', 'trendMeasure', ['count', 'percent'], metricMode) +
         optionField('Trend chart series', 'series', ['CONFIGURATOR', 'MANUAL'], selectedSeries, true,
           { CONFIGURATOR: 'Config', MANUAL: 'Manual' }) +
+        (heatmapDimensions.length
+          ? optionField('Heatmap group by', 'heatmapDimension',
+            heatmapDimensions.map(item => item.key), heatmapDimension,
+            false, Object.fromEntries(heatmapDimensions.map(item => [item.key, item.label])))
+          : '') +
         dateField('From', 'live-from', data.dateFrom) + dateField('To', 'live-to', data.dateTo) +
         optionField('Outlier rule', 'outlier', ['all', 'zero', 'iqr', 'mad', 'percentile'], data.outlierFilter) +
         '<label class="snapshot-filter"><span>Percentile tail</span><input id="live-tail" type="number" min="0" max="49" value="' +
         Number(data.percentileTail || 0) + '"></label>';
       controls.querySelectorAll('select,input').forEach(input => {
         input.addEventListener('change', () => {
+          if (input.dataset.liveFilter === 'grouping') {
+            reportGroup = input.value;
+            tableDimension = reportGroup === 'trend'
+              ? data.trendTableDimension || 'time'
+              : reportGroup;
+          }
           if (input.dataset.liveFilter === 'tableGrouping') tableDimension = input.value;
           if (input.dataset.liveFilter === 'interval') interval = input.value;
           if (input.dataset.liveFilter === 'trendMeasure') metricMode = input.value;
           if (input.dataset.liveFilter === 'series') selectedSeries = chosen(input);
+          if (input.dataset.liveFilter === 'heatmapDimension') {
+            heatmapDimension = input.value;
+            visibleHeatmapRows = 100;
+          }
           page = 0;
           update();
         });
@@ -361,6 +729,14 @@ function buildQuotationSnapshotScript() {
       });
       document.getElementById('snapshot-next').addEventListener('click', () => {
         page += 1;
+        update();
+      });
+      document.getElementById('snapshot-heatmap-search')?.addEventListener('input', () => {
+        visibleHeatmapRows = 100;
+        update();
+      });
+      document.getElementById('snapshot-heatmap-more')?.addEventListener('click', () => {
+        visibleHeatmapRows += 100;
         update();
       });
       update();
@@ -544,10 +920,64 @@ export function exportReportsToHtml({ title, subtitle, sections, fileName, dashb
       : ''
     const dashboardMetrics = dashboard.metrics ?? []
     const analytics = dashboardMetrics.length ? `<div class="analytics">${dashboardMetrics.map(([label, value]) => `<div><span>${esc(label)}</span><strong>${esc(value)}</strong></div>`).join('')}</div>` : ''
-    const decisionHelpers = (dashboard.decisionHelpers ?? []).map((helper) => `<li>${esc(helper)}</li>`).join('')
-    const decisionSection = decisionHelpers
-      ? `<section class="panel insights"><h2>Decision support</h2><p>Use these quantitative prompts to prioritize review; confirm policy and source records before taking action.</p><ul>${decisionHelpers}</ul></section>`
+    const heatmap = dashboard.heatmap
+    const heatmapGroups = [
+      { key: 'CONFIGURATOR', label: 'Config', color: '52, 85, 166' },
+      { key: 'MANUAL', label: 'Manual', color: '186, 96, 55' },
+    ]
+    const heatmapMaxCount = heatmap?.rows.reduce(
+      (max, row) => Math.max(max, row.total.count),
+      0,
+    ) ?? 0
+    const heatmapMaxValue = heatmap?.rows.reduce(
+      (max, row) => Math.max(max, Math.abs(row.total.inr)),
+      0,
+    ) ?? 0
+    const formatHeatmapMoney = (value) => `₹${Number(value || 0).toLocaleString('en-IN', {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    })}`
+    const heatmapCell = (value, rowTotal, seriesTotal, color, isMoney, convertedItems) => {
+      const max = isMoney ? heatmapMaxValue : heatmapMaxCount
+      const intensity = max ? Math.min(1, Math.abs(value) / max) : 0
+      const rowShare = rowTotal ? Math.abs(value) / Math.abs(rowTotal) * 100 : 0
+      const seriesShare = seriesTotal ? Math.abs(value) / Math.abs(seriesTotal) * 100 : 0
+      const displayValue = isMoney
+        ? convertedItems ? formatHeatmapMoney(value) : '—'
+        : Number(value || 0).toLocaleString('en-IN')
+      return `<td style="background-color:rgba(${color},${(0.06 + intensity * 0.24).toFixed(3)})"><strong>${esc(displayValue)}</strong><small>${rowShare.toFixed(1)}% of group · ${seriesShare.toFixed(1)}% of total</small></td>`
+    }
+    const heatmapRows = heatmap?.hasDimension
+      ? heatmap.rows.map((row) => `<tr><th>${esc(row.label)}</th>${heatmapGroups.map(({ key, color }) => heatmapCell(
+        row[key].count,
+        row.total.count,
+        heatmap.totals[key].count,
+        color,
+        false,
+        row[key].convertedItems,
+      )).join('')}${heatmapCell(row.total.count, row.total.count, heatmap.totals.total.count, '110, 117, 129', false, row.total.convertedItems)}${heatmapGroups.map(({ key, color }) => heatmapCell(
+        row[key].inr,
+        row.total.inr,
+        heatmap.totals[key].inr,
+        color,
+        true,
+        row[key].convertedItems,
+      )).join('')}${heatmapCell(row.total.inr, row.total.inr, heatmap.totals.total.inr, '110, 117, 129', true, row.total.convertedItems)}</tr>`).join('')
       : ''
+    const heatmapTotals = heatmap?.hasDimension
+      ? `<tr><th>All ${esc(heatmap.dimensionLabel.toLowerCase())} groups</th>${heatmapGroups.map(({ key }) => `<td><strong>${Number(heatmap.totals[key].count).toLocaleString('en-IN')}</strong></td>`).join('')}<td><strong>${Number(heatmap.totals.total.count).toLocaleString('en-IN')}</strong></td>${heatmapGroups.map(({ key }) => `<td><strong>${heatmap.totals[key].convertedItems ? esc(formatHeatmapMoney(heatmap.totals[key].inr)) : '—'}</strong></td>`).join('')}<td><strong>${heatmap.totals.total.convertedItems ? esc(formatHeatmapMoney(heatmap.totals.total.inr)) : '—'}</strong></td></tr>`
+      : ''
+    const hasInteractiveHeatmap = dashboard.snapshot?.type === 'quotations' &&
+      dashboard.snapshot.heatmapDimensions?.length
+    const heatmapSection = hasInteractiveHeatmap
+      ? `<section class="panel table-section snapshot-heatmap-section" id="snapshot-heatmap" hidden><div class="snapshot-toolbar"><div><h2 id="snapshot-heatmap-title">Usage heatmap</h2><p id="snapshot-heatmap-summary"></p></div><label class="snapshot-filter"><span>Search heatmap groups</span><input id="snapshot-heatmap-search" type="search" placeholder="Search groups"></label></div><div class="data-table"><table><thead><tr><th rowspan="2" id="snapshot-heatmap-dimension">Group</th><th colspan="3">Quotation count</th><th colspan="3">Converted value (INR)</th></tr><tr><th>Config</th><th>Manual</th><th>Total</th><th>Config</th><th>Manual</th><th>Total</th></tr></thead><tbody id="snapshot-heatmap-body"></tbody><tfoot id="snapshot-heatmap-footer"></tfoot></table></div><button class="snapshot-heatmap-more" id="snapshot-heatmap-more" type="button" hidden>Show more groups</button><p class="footnote">Material groups can include multiple item rows per quotation; non-material groups assign each quotation once.</p></section>`
+      : heatmap?.hasDimension
+        ? `<section class="panel table-section"><h2>${esc(heatmap.dimensionLabel)} usage heatmap</h2><p>Quotation counts and converted INR, split between Config and Manual. This heatmap reflects the filters active when exported.</p><div class="data-table"><table><thead><tr><th rowspan="2">${esc(heatmap.dimensionLabel)}</th><th colspan="3">Quotation count</th><th colspan="3">Converted value (INR)</th></tr><tr>${heatmapGroups.map(({ label }) => `<th>${label}</th>`).join('')}<th>Total</th>${heatmapGroups.map(({ label }) => `<th>${label}</th>`).join('')}<th>Total</th></tr></thead><tbody>${heatmapRows || `<tr><td colspan="7">No heatmap data is available for this selection.</td></tr>`}</tbody><tfoot>${heatmapTotals}</tfoot></table></div><p class="footnote">${heatmap.dimensionLabel === 'Material' ? 'Quotations with multiple materials count once for each material.' : 'Each quotation is assigned to one selected field group; values use converted header totals.'}</p></section>`
+        : ''
+    const decisionHelpers = (dashboard.decisionHelpers ?? []).map((helper) => `<li>${esc(helper)}</li>`).join('')
+    const decisionSection = `${heatmapSection}${decisionHelpers
+      ? `<section class="panel insights"><h2>Decision support</h2><p>Use these quantitative prompts to prioritize review; confirm policy and source records before taking action.</p><ul>${decisionHelpers}</ul></section>`
+      : ''}`
     const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><style>
       :root{font:15px/1.5 Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;color:#202738;background:#f4f6fa}*{box-sizing:border-box}body{margin:0;background:#f4f6fa;color:#202738}main{width:min(1600px,calc(100% - 64px));margin:auto;padding:36px 0 48px}.report-header{display:flex;justify-content:space-between;align-items:flex-start;gap:24px;margin-bottom:26px}.eyebrow{display:flex;align-items:center;gap:9px;color:#687386;font-size:12px;letter-spacing:.09em;text-transform:uppercase}.eyebrow i{width:18px;height:2px;background:#4169e1}.report-header h1{margin:10px 0 6px;font-size:34px;letter-spacing:-.04em;line-height:1.12}.report-header p{margin:0;color:#687386}.source{display:block;margin-top:7px}.filters{display:flex;flex-wrap:wrap;gap:8px;margin-top:15px}.filters span{padding:6px 10px;border:1px solid #dce2eb;border-radius:8px;background:#fff;color:#46536a;font-size:12px}.filters b{margin-right:4px;color:#202738}.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:14px;margin:22px 0 34px}.panel{border:1px solid #dce2eb;border-radius:14px;background:#fff;box-shadow:0 5px 20px #1825410a}.kpi{min-height:130px;padding:18px 20px}.kpi>span{display:block;color:#687386;font-size:12px;font-weight:650}.kpi strong{display:block;margin:10px 0;font-size:26px;letter-spacing:-.025em}.kpi small{display:block;color:#7a8494;font-size:11px}.section-title{display:flex;justify-content:space-between;align-items:end;margin-bottom:14px}.section-title h2{margin:0;font-size:22px}.section-title p{margin:3px 0 0;color:#687386}.chart-grid{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(330px,.9fr);gap:16px}.chart-grid.is-tat{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.chart-grid.quotation-charts{grid-template-columns:repeat(2,minmax(0,1fr))}.trend-export-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}.trend-panel{min-width:0;padding:20px}.trend-panel h2{margin:0 0 4px;font-size:17px}.trend-panel>p{margin:0 0 16px;color:#687386;font-size:12px}.export-line-chart{width:100%;overflow-x:auto}.export-line-chart svg{display:block;width:100%;min-width:560px}.trend-grid-line{stroke:#e4e8ef;stroke-width:1}.trend-axis{fill:#687386;font:11px ui-sans-serif,system-ui,sans-serif}.chart-panel{padding:20px;min-width:0}.chart-panel h2{margin:0 0 4px;font-size:17px}.chart-panel>p{margin:0 0 20px;color:#687386;font-size:12px}.bar-list{display:grid;gap:15px}.bar-entry{min-width:0}.bar-meta{display:flex;justify-content:space-between;gap:12px;margin-bottom:6px;font-size:12px}.bar-label{display:flex;align-items:center;gap:8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.bar-number{font-weight:650;white-space:nowrap}.tone{width:8px;height:8px;flex:none;border-radius:50%;background:#4169e1}.tone-1{background:#159777}.tone-2{background:#7759cc}.tone-3{background:#df8b36}.tone-4{background:#d65773}.tone-5{background:#398da8}.tone-6{background:#78869c}.bar-track{height:8px;overflow:hidden;border-radius:99px;background:#edf0f5}.bar-fill{display:block;height:100%;border-radius:inherit;background:#4169e1}.bar-fill.tone-1{background:#159777}.bar-fill.tone-2{background:#7759cc}.bar-fill.tone-3{background:#df8b36}.bar-fill.tone-4{background:#d65773}.bar-fill.tone-5{background:#398da8}.bar-fill.tone-6{background:#78869c}.note{display:block;margin-top:16px;color:#7a8494}.pie-series h3{margin:0 0 8px;color:#687386;font-size:12px}.pie-layout{display:grid;grid-template-columns:minmax(150px,.85fr) minmax(140px,1fr);align-items:center;gap:14px}.pie-visual{width:100%;max-width:230px}.legend{display:grid;gap:8px}.legend-row{display:grid;grid-template-columns:9px minmax(0,1fr);gap:2px 8px;align-items:center;font-size:11px}.legend-row>i{grid-row:span 2;width:9px;height:9px;border-radius:50%}.legend-row>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.legend-row>b{font-size:11px}.legend-row small{color:#7a8494;font-weight:500}.pie-series+.pie-series{margin-top:22px;padding-top:18px;border-top:1px solid #e6eaf0}.stage-panel ol{display:grid;gap:12px;margin:0;padding:0;list-style:none}.stage-panel li{display:grid;grid-template-columns:34px minmax(0,1fr) auto;align-items:center;gap:10px;padding:11px;border:1px solid #e6eaf0;border-radius:10px}.stage-marker{display:grid;width:30px;height:30px;place-items:center;border-radius:9px;background:#eef2ff;color:#4169e1;font-weight:700}.stage-panel li strong,.stage-panel li small{display:block}.stage-panel li small{color:#687386;font-size:11px}.stage-panel li>b{text-align:right}.chart-total{margin-bottom:12px}.chart-total strong,.chart-total small{display:block}.chart-total strong{font-size:22px}.chart-total small{color:#687386;font-size:11px}.filters-section,.table-section,.insights{margin-top:26px;padding:22px}.filters-section h2,.table-section h2,.insights h2{margin:0;font-size:20px}.filters-section p,.table-section p,.insights p{margin:4px 0 14px;color:#687386;font-size:12px}.data-table{overflow:auto}table{width:100%;border-collapse:collapse;font-size:12px}th,td{padding:10px 11px;border-bottom:1px solid #e6eaf0;text-align:left;vertical-align:top}th{position:sticky;top:0;background:#f5f7fa;color:#46536a;font-weight:650}td{max-width:360px}tr:last-child td{border-bottom:0}a{color:#155eef;text-decoration:underline;text-underline-offset:2px}.insights ul{display:grid;gap:9px;margin:14px 0;padding-left:20px}.insights li{padding-left:3px}.analytics{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:18px 0}.analytics>div{padding:13px;border:1px solid #e6eaf0;border-radius:9px}.analytics span,.analytics strong{display:block}.analytics span{color:#687386;font-size:11px}.analytics strong{margin-top:5px;font-size:17px}.footnote{margin-top:16px!important;padding-top:12px;border-top:1px solid #e6eaf0}.footer{padding:16px 0;color:#7a8494;font-size:11px}@media(max-width:900px){main{width:calc(100% - 32px);padding-top:22px}.chart-grid,.chart-grid.is-tat,.chart-grid.quotation-charts,.trend-export-grid{grid-template-columns:1fr}.report-header{display:block}.pie-layout{grid-template-columns:minmax(140px,.8fr) minmax(140px,1fr)}}@media print{main{width:100%;padding:0}.report-header,.panel,.filters-section,.table-section,.insights{break-inside:avoid;box-shadow:none}.chart-grid,.trend-export-grid{grid-template-columns:1fr 1fr}th{position:static}a{color:#111}}
       </style><style>.snapshot-controls{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;align-items:end}.snapshot-filter{display:grid;gap:5px;color:#46536a;font-size:11px;font-weight:600}.snapshot-filter input,.snapshot-filter select{width:100%;min-height:38px;padding:8px 10px;border:1px solid #dce2eb;border-radius:8px;background:#fff;color:#202738;font:inherit}.snapshot-toolbar{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:14px}.snapshot-toolbar button,.sort-column{padding:7px 10px;border:1px solid #dce2eb;border-radius:7px;background:#fff;color:#46536a;font:inherit;cursor:pointer}.snapshot-pager{display:flex;align-items:center;gap:10px}.snapshot-pager button:disabled{opacity:.45;cursor:default}.sort-column{padding:2px 4px;border:0;background:transparent;font-weight:650}.data-table tr[hidden]{display:none}.active-filter-list{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0 0;padding:0;list-style:none}.active-filter-list li{padding:7px 10px;border:1px solid #dce2eb;border-radius:8px;background:#fff;color:#46536a;font-size:12px}.snapshot-controls select[multiple]{min-height:110px}.live-chart{margin:0 0 20px;padding:18px;border:1px solid #e6eaf0;border-radius:12px;background:#fff}.live-chart h2{margin:0;font-size:19px}.live-chart>p{color:#687386;font-size:12px}.live-chart .bar-list{max-width:850px}@media(max-width:900px){.snapshot-toolbar{align-items:flex-start;flex-direction:column}}</style></head><body><main><header class="report-header"><div><div class="eyebrow"><i></i>${esc(dashboard.category)} � REPORT ${esc(dashboard.number)}</div><h1>${esc(dashboard.reportTitle)}</h1><p>${esc(subtitle)}<span class="source">Source: ${esc(subtitle.split(' � ').at(-1))} � Exported ${esc(new Date().toLocaleString())}</span></p></div></header><section class="kpis" id="snapshot-kpis">${kpis}</section>${dashboard.filters?.length ? `<section class="panel filters-section"><h2>Filters applied to this snapshot</h2><p>Filter selections used when the report was exported.</p><ul class="active-filter-list">${dashboard.filters.map((item) => `<li>${esc(item)}</li>`).join('')}</ul></section>` : ''}${dashboard.snapshot ? `<section class="panel filters-section"><h2>Interactive report filters</h2><p>Selections update KPIs, charts, insights, and table together.</p><div class="snapshot-controls" id="snapshot-controls"></div></section><section class="panel filters-section"><h2>Report charts</h2><div class="live-chart" id="snapshot-chart-data"></div></section>` : chart}<section class="panel filters-section" ${dashboard.snapshot ? 'hidden' : ''}><h2>Interactive table filters</h2><p>Search and refine the rows included in this export; KPIs and charts retain the dashboard values captured at export time.</p><div class="snapshot-toolbar"><label class="snapshot-filter"><span>Search rows</span><input id="snapshot-search" type="search" placeholder="Search all columns"></label><button id="snapshot-reset" type="button">Reset table filters</button></div><div class="snapshot-controls">${tableFilters}</div></section><section class="panel table-section"><div class="snapshot-toolbar"><div><h2>${esc(dashboard.tableTitle)}</h2><p>${esc(dashboard.tableDescription)}</p><span id="snapshot-result-count" aria-live="polite"></span></div><div class="snapshot-pager"><button id="snapshot-previous" type="button">Previous</button><span id="snapshot-page">Page 1</span><button id="snapshot-next" type="button">Next</button></div></div><div class="data-table"><table id="snapshot-table"><thead><tr>${tableHeadings}</tr></thead><tbody>${tableRows || `<tr><td colspan="${dashboard.columns.length}">No rows</td></tr>`}</tbody></table></div></section><section class="panel insights" id="snapshot-insights"><h2>Business insights &amp; recommended checks</h2><p>Observations recalculate with the report filters.</p><ul data-insights-list></ul>${analytics}</section>${decisionSection}<footer class="footer">Generated by QReporterApp � This standalone export contains the report data and controls shown at export time.</footer></main>${dashboard.snapshot ? `<script type="application/json" id="snapshot-model">${snapshotJson}</script>${liveSnapshotScript}` : `<script>document.querySelectorAll('[data-sort-column]').forEach(button=>button.addEventListener('click',()=>{const table=document.getElementById('snapshot-table'),body=table.tBodies[0],rows=[...body.rows],column=Number(button.dataset.sortColumn),direction=button.dataset.direction==='asc'?-1:1;button.dataset.direction=direction===1?'asc':'desc';rows.sort((a,b)=>a.cells[column].innerText.localeCompare(b.cells[column].innerText,undefined,{numeric:true,sensitivity:'base'})*direction).forEach(row=>body.append(row))}))</script>`}</body></html>`
