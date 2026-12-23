@@ -434,3 +434,17 @@ export function getInquiryMasterDescription(field, code) {
   )
   return matchingDescriptions.size === 1 ? [...matchingDescriptions][0] : ''
 }
+
+export function getInquiryMasterLabel(field, rawDescription, rawCode = '') {
+  const description = String(rawDescription ?? '').trim()
+  const code = String(rawCode ?? '').trim()
+  const masterDescription = getInquiryMasterDescription(field, code || description)
+  const labelCode = code || (masterDescription ? description : '')
+  const labelDescription = description && code && description !== code
+    ? description
+    : masterDescription || description
+
+  return labelDescription && labelCode && labelDescription !== labelCode
+    ? `${labelDescription} (${labelCode})`
+    : labelDescription || labelCode || 'Unspecified'
+}

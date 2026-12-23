@@ -22,7 +22,7 @@ import {
   isValidCustomDate,
   parseDateFilterValue,
 } from './lib/reportData'
-import { getInquiryMasterDescription } from './lib/inquiryMaster'
+import { getInquiryMasterDescription, getInquiryMasterLabel } from './lib/inquiryMaster'
 import { readWorkbookInWorker } from './lib/workbookClient'
 import {
   clearWorkbookData,
@@ -459,11 +459,7 @@ function buildMaterialUsageHeatmap(quotationRows, sourceRows, sourceColumns, dim
     for (const quotation of quotationRows) {
       const rawDescription = String(quotation[dimension.key] ?? '').trim()
       const rawCode = dimension.codeKey ? String(quotation[dimension.codeKey] ?? '').trim() : ''
-      const masterCode = rawCode || rawDescription
-      const masterDescription = getInquiryMasterDescription(dimension.codeKey ?? dimension.key, masterCode)
-      const label = rawDescription && rawCode && rawDescription !== rawCode
-        ? `${rawDescription} (${rawCode})`
-        : rawDescription || masterDescription || rawCode || 'Unspecified'
+      const label = getInquiryMasterLabel(dimension.codeKey ?? dimension.key, rawDescription, rawCode)
       const key = rawCode || rawDescription || label
       const group = groups.get(key) ?? {
         key,
@@ -1159,7 +1155,7 @@ function AppShell() {
   const [trendTableDimension, setTrendTableDimension] = useState('time')
   const [trendTableSearch, setTrendTableSearch] = useState('')
   const [visibleTrendCount, setVisibleTrendCount] = useState(100)
-  const [heatmapDimension, setHeatmapDimension] = useState('material')
+  const [heatmapDimension, setHeatmapDimension] = useState('productGroup')
   const [visibleComparisonCount, setVisibleComparisonCount] = useState(50)
   const isRestoring = useAppStore((state) => state.isRestoring)
   const rows = useAppStore((state) => state.rows)
