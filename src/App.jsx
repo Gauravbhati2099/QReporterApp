@@ -1,4 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import {
   BrowserRouter,
   Navigate,
@@ -215,7 +216,7 @@ function UsageTrendChart({ title, subtitle, series, formatValue, transitionName,
   const toggleExpanded = () => {
     const nextExpanded = !isExpanded
     if (typeof document.startViewTransition === 'function') {
-    document.startViewTransition(() => setIsExpanded(nextExpanded))
+    document.startViewTransition(() => flushSync(() => setIsExpanded(nextExpanded)))
     } else {
     setIsExpanded(nextExpanded)
     }
@@ -1609,10 +1610,8 @@ function AppShell() {
     (dimension) => dimension.key === heatmapDimension,
   ) ? heatmapDimension : availableHeatmapDimensions[0]?.key ?? 'material'
   const materialUsageHeatmap = useMemo(
-    () => groupBy === 'trend'
-      ? buildMaterialUsageHeatmap(filteredRows, rawDataRows, rawDataColumns, activeHeatmapDimension)
-      : null,
-    [activeHeatmapDimension, filteredRows, groupBy, rawDataColumns, rawDataRows],
+    () => buildMaterialUsageHeatmap(filteredRows, rawDataRows, rawDataColumns, activeHeatmapDimension),
+    [activeHeatmapDimension, filteredRows, rawDataColumns, rawDataRows],
   )
   const trendInsights = useMemo(() => {
     if (groupBy !== 'trend') return {
