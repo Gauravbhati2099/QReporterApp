@@ -32,6 +32,15 @@ import {
   saveWorkbook,
 } from './lib/workbookStorage'
 import { getChartColor } from './lib/chartColors'
+import {
+  getLargestTrendCountGap,
+  getTrendPointMarkerOffset,
+  getTrendTooltipPosition,
+  hasOverlappingTrendPoint,
+  isTrendPointActivationKey,
+  toggleSelectedTrendPoint,
+} from './lib/trendChart.js'
+import { getWorkbookImportSummary } from './lib/workbookSummary.js'
 import { useAppStore } from './store/useAppStore'
 import PrintPreviewDialog from './PrintPreviewDialog'
 import ReportErrorBoundary from './ReportErrorBoundary'
@@ -178,7 +187,15 @@ function getComparisonSortValue(entry, key) {
 
 function UsageTrendChart({ title, subtitle, series, formatValue, transitionName, currencyScale = false, wholeNumberScale = false }) {
   const [isExpanded, setIsExpanded] = useState(false)
-  const [activePoint, setActivePoint] = useState(null)
+  const [activePointState, setActivePointState] = useState(() => ({ series, point: null }))
+  const [selectionState, setSelectionState] = useState(() => ({ series, points: {} }))
+  const activePoint = activePointState.series === series ? activePointState.point : null
+  const selectedPoints = selectionState.series === series ? selectionState.points : {}
+  const setActivePoint = (point) => setActivePointState({ series, point })
+  const updateSelectedPoints = (update) => setSelectionState((current) => ({
+    series,
+    points: update(current.series === series ? current.points : {}),
+  }))
   const width = 760
   const height = 300
   // Currency ticks can be much wider than count/percentage labels. Reserve
@@ -240,7 +257,7 @@ function UsageTrendChart({ title, subtitle, series, formatValue, transitionName,
     aria-modal={isExpanded || undefined}
     className={`panel trend-chart-panel${isExpanded ? ' is-expanded' : ''}`}
     onDoubleClick={(event) => {
-      if (!event.target.closest('button')) toggleExpanded()
+      if (!event.target.closest('button, [role="button"]')) toggleExpanded()
     }}
     role={isExpanded ? 'dialog' : undefined}
     >
@@ -270,40 +287,88 @@ function UsageTrendChart({ title, subtitle, series, formatValue, transitionName,
               const y = inset.top + plotHeight * index / (axisTicks.length - 1)
               return <g key={index}><line className="trend-grid-line" x1={inset.left} x2={width - inset.right} y1={y} y2={y} /><text className="trend-axis-label" textAnchor="end" x={inset.left - 8} y={y + 4}>{axisFormatter(value)}</text></g>
             })}
-            {visibleSeries.map((item) => {
+            {visibleSeries.map((item, seriesIndex) => {
               const validPoints = item.points.flatMap((point, index) => Number.isFinite(point.value) ? [{
                 ...point,
+                pointIndex: index,
+                seriesKey: item.key,
                 seriesLabel: item.label,
                 color: item.color,
                 x: inset.left + (pointCount < 2 ? plotWidth / 2 : index / (pointCount - 1) * plotWidth),
                 y: inset.top + plotHeight - (axisMaximum ? point.value / axisMaximum : 0) * plotHeight,
               }] : [])
               const path = validPoints.map((point, index) => `${index ? 'L' : 'M'} ${point.x.toFixed(1)} ${point.y.toFixed(1)}`).join(' ')
-              return <g key={item.key}><path d={path} fill="none" stroke={item.color} strokeLinecap="round" strokeLinejoin="round" strokeWidth="3" />{validPoints.map((point) => <circle
-                aria-label={`${item.label}, ${point.label}: ${formatValue(point.value)}`}
-                cx={point.x}
-                cy={point.y}
-                fill={item.color}
-                key={point.key}
-                onBlur={() => setActivePoint(null)}
-                onFocus={() => setActivePoint(point)}
-                onPointerEnter={() => setActivePoint(point)}
-                onPointerLeave={() => setActivePoint(null)}
-                r="6"
-                stroke="var(--surface)"
-                strokeWidth="2"
-                tabIndex="0"
-              ><title>{`${item.label} · ${point.label} — ${formatValue(point.value)}`}</title></circle>)}</g>
+              return <g key={item.key}><path d={path} fill="none" stroke={item.color} strokeLinecap="round" strokeLinejoin="round" strokeWidth="3" />{validPoints.map((point) => {
+                const otherValues = visibleSeries.flatMap((otherSeries) => {
+                  if (otherSeries.key === item.key) return []
+                  return [otherSeries.points[point.pointIndex]?.value]
+                })
+                const hasOverlappingPoint = hasOverlappingTrendPoint(
+                  point.value,
+                  otherValues,
+                  axisMaximum,
+                  plotHeight,
+                )
+                const markerX = point.x + getTrendPointMarkerOffset(
+                  seriesIndex,
+                  visibleSeries.length,
+                  hasOverlappingPoint,
+                )
+                const isSelected = selectedPoints[item.key]?.key === point.key
+                const selectablePoint = { ...point, x: markerX }
+                const selectPoint = () => {
+                  if (isSelected) {
+                    setActivePoint(null)
+                  }
+                  updateSelectedPoints((current) => toggleSelectedTrendPoint(
+                    current,
+                    item.key,
+                    selectablePoint,
+                  ))
+                }
+                return <g key={point.key}>
+                  {isSelected && <circle cx={markerX} cy={point.y} fill="none" pointerEvents="none" r="10" stroke="var(--ui-accent)" strokeWidth="2" />}
+                  <circle
+                    aria-label={`${item.label}, ${point.label}: ${formatValue(point.value)}`}
+                    aria-pressed={isSelected}
+                    cx={markerX}
+                    cy={point.y}
+                    fill={item.color}
+                    onBlur={() => setActivePoint(null)}
+                    onClick={selectPoint}
+                    onFocus={() => setActivePoint(selectablePoint)}
+                    onKeyDown={(event) => {
+                      if (isTrendPointActivationKey(event.key)) {
+                        event.preventDefault()
+                        selectPoint()
+                      }
+                    }}
+                    onPointerEnter={() => setActivePoint(selectablePoint)}
+                    onPointerLeave={() => setActivePoint(null)}
+                    r="6"
+                    role="button"
+                    stroke="var(--surface)"
+                    strokeWidth="2"
+                    tabIndex="0"
+                  ><title>{`${item.label} · ${point.label} — ${formatValue(point.value)}`}</title></circle>
+                </g>
+              })}</g>
             })}
-            {activePoint && (() => {
-              const label = `${activePoint.seriesLabel} · ${activePoint.axisLabel ?? activePoint.label}: ${formatValue(activePoint.value)}`
-              const tooltipWidth = Math.min(width - 16, Math.max(120, label.length * 6.5 + 20))
-              const x = Math.min(Math.max(8, activePoint.x - tooltipWidth / 2), width - tooltipWidth - 8)
-              const y = Math.max(8, activePoint.y - 42)
-              return <g aria-label={label} className="trend-point-tooltip" pointerEvents="none">
-                <rect height="32" rx="8" style={{ fill: 'var(--surface)', stroke: activePoint.color }} width={tooltipWidth} x={x} y={y} />
-                <text className="trend-point-tooltip-label" x={x + 10} y={y + 21}>{label}</text>
-              </g>
+            {(activePoint || Object.keys(selectedPoints).length > 0) && (() => {
+              const points = activePoint
+                ? [activePoint]
+                : Object.values(selectedPoints).filter((point) => visibleSeries.some((item) => item.key === point.seriesKey))
+              const placedTooltips = []
+              return points.map((point) => {
+                const label = `${point.seriesLabel} · ${point.label}: ${formatValue(point.value)}`
+                const requestedWidth = Math.max(120, label.length * 6.5 + 20)
+                const position = getTrendTooltipPosition(point, requestedWidth, placedTooltips, width, height)
+                placedTooltips.push(position)
+                return <g aria-label={label} className="trend-point-tooltip" key={point.seriesKey} pointerEvents="none">
+                  <rect height={position.height} rx="8" style={{ fill: 'var(--surface)', stroke: point.color }} width={position.width} x={position.x} y={position.y} />
+                  <text className="trend-point-tooltip-label" x={position.x + 10} y={position.y + 21}>{label}</text>
+                </g>
+              })
             })()}
             {labelIndexes.map((index) => {
               const item = series.find((entry) => entry.points[index])
@@ -315,7 +380,7 @@ function UsageTrendChart({ title, subtitle, series, formatValue, transitionName,
           </svg>
         </div>
       ) : <div className="chart-empty">No dated quotations match these filters.</div>}
-      <p className="chart-expand-hint">Double-click the chart to expand · hover or focus a point to see its value</p>
+      <p className="chart-expand-hint">Double-click the chart to expand · hover or focus a point to preview it, or select one point on each line to compare them</p>
     </article>
     {isExpanded && <button
       aria-label="Close expanded chart"
@@ -1185,14 +1250,23 @@ function AppShell() {
           size: savedWorkbook.size,
           sheet: savedWorkbook.sheetName,
         })
+        const importSummary = getWorkbookImportSummary(imported)
         setStatus(
           `Saved workbook restored from this browser.${
             hasLegacyParsedCache
               ? ' Replace the workbook once to improve load performance on future visits.'
               : ''
           }${
-            imported.invalidDateRows
-              ? ` ${formatCount(imported.invalidDateRows)} row(s) with invalid dates were excluded.`
+            importSummary.repeatedItemRows
+              ? ` ${formatCount(importSummary.repeatedItemRows)} repeated item row(s) were excluded.`
+              : ''
+          }${
+            importSummary.invalidDateRows
+              ? ` ${formatCount(importSummary.invalidDateRows)} row(s) with invalid dates were excluded.`
+              : ''
+          }${
+            importSummary.unconvertedQuotationCount
+              ? ` ${formatCount(importSummary.unconvertedQuotationCount)} quotation(s) in ${importSummary.unconvertedCurrencies.join(', ')} have no configured INR conversion and are excluded from value totals.`
               : ''
           }`,
         )
@@ -1612,6 +1686,7 @@ function AppShell() {
       configShare: 0,
       valueShare: null,
       countDifference: 0,
+      largestCountGap: null,
       config: { count: 0, inr: 0, convertedCount: 0 },
       manual: { count: 0, inr: 0, convertedCount: 0 },
     }
@@ -1635,6 +1710,7 @@ function AppShell() {
       configShare,
       valueShare,
       countDifference: totals.CONFIGURATOR.count - totals.MANUAL.count,
+      largestCountGap: getLargestTrendCountGap(trendRows),
       config: totals.CONFIGURATOR,
       manual: totals.MANUAL,
     }
@@ -1669,6 +1745,7 @@ function AppShell() {
     setIsReading(true)
     try {
       const imported = await readWorkbookInWorker(file)
+      const importSummary = getWorkbookImportSummary(imported)
       try {
         await saveWorkbook(file, imported.sheetName, imported.datasetType)
       } catch (caught) {
@@ -1704,13 +1781,17 @@ function AppShell() {
       setOutlierFilter('all')
       setQuery('')
       setStatus(
-        `${formatCount(imported.rows.length)} quotation(s) loaded and saved in this browser${
-          imported.repeatedItemRows
-            ? ` · ${formatCount(imported.repeatedItemRows)} repeated item row(s) excluded`
+        `${formatCount(importSummary.quotationCount)} quotation(s) loaded and saved in this browser${
+          importSummary.repeatedItemRows
+            ? ` · ${formatCount(importSummary.repeatedItemRows)} repeated item row(s) excluded`
             : ''
         }${
-          imported.invalidDateRows
-            ? ` · ${formatCount(imported.invalidDateRows)} row(s) with invalid dates excluded`
+          importSummary.invalidDateRows
+            ? ` · ${formatCount(importSummary.invalidDateRows)} row(s) with invalid dates excluded`
+            : ''
+        }${
+          importSummary.unconvertedQuotationCount
+            ? ` · ${formatCount(importSummary.unconvertedQuotationCount)} quotation(s) in ${importSummary.unconvertedCurrencies.join(', ')} have no configured INR conversion`
             : ''
         }. Previous workbook replaced.`,
       )
@@ -2129,6 +2210,9 @@ function AppShell() {
                           `Config share of quotations: ${trendInsights.configShare.toFixed(1)}% (${formatCount(trendInsights.config.count)} Config and ${formatCount(trendInsights.manual.count)} Manual).`,
                           `Config share of converted INR value: ${trendInsights.valueShare == null ? 'unavailable' : `${trendInsights.valueShare.toFixed(1)}%`}.`,
                           `Volume difference: ${trendInsights.countDifference > 0 ? '+' : ''}${formatCount(trendInsights.countDifference)} Config minus Manual.`,
+                          ...(trendInsights.largestCountGap ? [
+                            `Largest ${trendIntervalLabel.toLowerCase()} volume gap: ${trendInsights.largestCountGap.difference > 0 ? 'Config' : 'Manual'} led by ${formatCount(Math.abs(trendInsights.largestCountGap.difference))} in ${trendInsights.largestCountGap.label}.`,
+                          ] : []),
                         ],
                       } : null,
                       insights: groupBy === 'trend'
@@ -2628,6 +2712,9 @@ function AppShell() {
                   `Config represents ${trendInsights.configShare.toFixed(1)}% of filtered quotations (${formatCount(trendInsights.config.count)} Config and ${formatCount(trendInsights.manual.count)} Manual).`,
                   `Config minus Manual volume: ${trendInsights.countDifference > 0 ? '+' : ''}${formatCount(trendInsights.countDifference)} quotations.`,
                   `Config share of converted value: ${trendInsights.valueShare == null ? 'unavailable' : `${trendInsights.valueShare.toFixed(1)}%`}.`,
+                  ...(trendInsights.largestCountGap ? [
+                    `Largest ${trendIntervalLabel.toLowerCase()} volume gap: ${trendInsights.largestCountGap.difference > 0 ? 'Config' : 'Manual'} led by ${formatCount(Math.abs(trendInsights.largestCountGap.difference))} in ${trendInsights.largestCountGap.label}.`,
+                  ] : []),
                 ]
                 : [
                   `${formatCount(kpis.quotations)} unique quotations match the active filters for ${CHART_GROUPS.find((group) => group.key === groupBy)?.label.toLowerCase() ?? 'this report'}.`,
