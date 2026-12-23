@@ -1,5 +1,4 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
-import { flushSync } from 'react-dom'
 import {
   BrowserRouter,
   Navigate,
@@ -215,11 +214,7 @@ function UsageTrendChart({ title, subtitle, series, formatValue, transitionName,
     : [...new Set(Array.from({ length: axisLabelCount }, (_, index) => Math.round(index * (pointCount - 1) / (axisLabelCount - 1))))]
   const toggleExpanded = () => {
     const nextExpanded = !isExpanded
-    if (typeof document.startViewTransition === 'function') {
-    document.startViewTransition(() => flushSync(() => setIsExpanded(nextExpanded)))
-    } else {
     setIsExpanded(nextExpanded)
-    }
     setActivePoint(null)
   }
 
@@ -248,7 +243,6 @@ function UsageTrendChart({ title, subtitle, series, formatValue, transitionName,
       if (!event.target.closest('button')) toggleExpanded()
     }}
     role={isExpanded ? 'dialog' : undefined}
-    style={{ viewTransitionName: transitionName }}
     >
     <div className="panel-heading">
       <div><h2 id={`${transitionName}-title`}>{title}</h2><p>{subtitle}</p></div>
