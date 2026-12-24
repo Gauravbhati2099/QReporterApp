@@ -965,7 +965,16 @@ function makeCsv(rows, columns) {
 }
 
 function normalizeCachedCustomQuotation(imported) {
-  if (imported?.datasetType !== 'custom-quotation') return imported
+  if (!imported?.rows) return imported
+  if (imported.datasetType !== 'custom-quotation') {
+    return {
+      ...imported,
+      rows: imported.rows.map((row) => ({
+        ...row,
+        documentDate: row.documentDate || row.date || '',
+      })),
+    }
+  }
 
   const rows = imported.rows
     .filter((row) =>
@@ -975,7 +984,12 @@ function normalizeCachedCustomQuotation(imported) {
         (field) => !row[field] || isValidCustomDate(row[field]),
       ),
     )
-    .map((row) => ({ ...row, date: row.createdOn }))
+    .map((row) => ({
+      ...row,
+      createdOn: row.createdOn || row.date,
+      documentDate: row.documentDate || '',
+      date: row.createdOn || row.date,
+    }))
   const datesByDocument = new Map(rows.map((row) => [String(row.document), row.createdOn]))
   const originalSourceRows = imported.sourceRows ?? imported.rows
   const sourceRows = originalSourceRows
@@ -1096,14 +1110,14 @@ function DateFilterInput({ label, value, min, max, onChange }) {
           <input
             aria-describedby={isInvalid ? hintId : undefined}
             aria-invalid={isInvalid || undefined}
-            aria-label={`${label} date, enter DDMMYYYY`}
+            aria-label={`${label} date, enter DD-MM-YYYY or DD/MM/YYYY`}
             autoComplete="off"
             className="date-text-input"
             inputMode="numeric"
             maxLength={10}
             onChange={handleTextChange}
-            placeholder="DDMMYYYY"
-            title="Enter DDMMYYYY, or use the calendar picker."
+            placeholder="DD/MM/YYYY"
+            title="Enter DD-MM-YYYY or DD/MM/YYYY, or use the calendar picker."
             type="text"
             value={draft}
           />
@@ -1121,7 +1135,7 @@ function DateFilterInput({ label, value, min, max, onChange }) {
         </span>
         {isInvalid && (
           <small className="date-input-error" id={hintId}>
-            Enter a valid DDMMYYYY date, or choose one from the calendar.
+            Enter a valid date as DD-MM-YYYY or DD/MM/YYYY, or choose one from the calendar.
           </small>
         )}
       </span>
@@ -1162,6 +1176,7 @@ function AppShell() {
   const datasetType = useAppStore((state) => state.datasetType)
   const summaryTables = useAppStore((state) => state.summaryTables)
   const selections = useAppStore((state) => state.selections)
+  const dateField = useAppStore((state) => state.dateField)
   const dateFrom = useAppStore((state) => state.dateFrom)
   const dateTo = useAppStore((state) => state.dateTo)
   const groupBy = useAppStore((state) => state.groupBy)
@@ -1179,6 +1194,7 @@ function AppShell() {
   const setDatasetType = useAppStore((state) => state.setDatasetType)
   const setSummaryTables = useAppStore((state) => state.setSummaryTables)
   const setSelections = useAppStore((state) => state.setSelections)
+  const setDateField = useAppStore((state) => state.setDateField)
   const setDateFrom = useAppStore((state) => state.setDateFrom)
   const setDateTo = useAppStore((state) => state.setDateTo)
   const setGroupBy = useAppStore((state) => state.setGroupBy)
@@ -1232,13 +1248,14 @@ function AppShell() {
         imported = normalizeCachedCustomQuotation(imported)
         if (!active) return
 
-        const importedBounds = imported.summaryTables?.dateBounds ?? getDateBounds(imported.rows)
+        const importedBounds = getDateBounds(imported.rows, 'documentDate')
         setRows(imported.rows)
         setDatasetType(imported.datasetType ?? savedWorkbook.datasetType ?? 'quotation')
         setSummaryTables(imported.summaryTables ?? null)
         setRawDataRows(imported.sourceRows ?? imported.rows)
         setRawDataColumns(imported.sourceColumns ?? [])
         setSelections(getWorkbookSelections(imported))
+        setDateField('documentDate')
         setDateFrom(importedBounds.min)
         setDateTo(importedBounds.min === importedBounds.max ? '' : importedBounds.max)
         setFileInfo({
@@ -1286,6 +1303,7 @@ function AppShell() {
   }, [
     setDateFrom,
     setDateTo,
+    setDateField,
     setError,
     setFileInfo,
     setIsRestoring,
@@ -1320,7 +1338,7 @@ function AppShell() {
   }, [location.pathname, navigate, rows.length])
 
   const needsQuotationAnalysis = location.pathname === '/dashboard'
-  const bounds = summaryTables?.dateBounds ?? getDateBounds(rows)
+  const bounds = getDateBounds(rows, dateField)
   const outlierRows = useMemo(
     () => needsQuotationAnalysis && outlierFilter === 'iqr'
       ? new Set(summaryTables?.outliers?.iqr ?? [...getOutlierRows(rows)].map((row) => row.document))
@@ -1376,12 +1394,14 @@ function AppShell() {
           if (!filterOptions.length) return true
           return selectedFilterValues[filter.key].has(String(row[filter.rowKey] ?? '').trim())
         })
+        const date = String(row[dateField] ?? '')
         return matchesSelections &&
-          (!dateFrom || row.date >= dateFrom) &&
-          (!effectiveTo || row.date <= effectiveTo)
+          /^\d{4}-\d{2}-\d{2}$/.test(date) &&
+          (!dateFrom || date >= dateFrom) &&
+          (!effectiveTo || date <= effectiveTo)
       },
-    )
-  }, [dateError, dateFrom, dateTo, needsQuotationAnalysis, options, rows, selectedFilterValues])
+    ).map((row) => ({ ...row, date: row[dateField] ?? '' }))
+  }, [dateError, dateField, dateFrom, dateTo, needsQuotationAnalysis, options, rows, selectedFilterValues])
 
   const filteredRows = useMemo(() => {
     if (outlierFilter === 'zero') return selectedRows.filter((row) => row.amount !== 0)
@@ -1759,7 +1779,7 @@ function AppShell() {
         )
       }
 
-      const importedBounds = imported.summaryTables?.dateBounds ?? getDateBounds(imported.rows)
+      const importedBounds = getDateBounds(imported.rows, 'documentDate')
       setRows(imported.rows)
       setDatasetType(imported.datasetType ?? 'quotation')
       setSummaryTables(imported.summaryTables ?? null)
@@ -1767,6 +1787,7 @@ function AppShell() {
       setRawDataColumns(imported.sourceColumns ?? [])
       setSelections(getWorkbookSelections(imported))
       setTrendUsageSelection(['CONFIGURATOR', 'MANUAL'])
+      setDateField('documentDate')
       setDateFrom(importedBounds.min)
       setDateTo(importedBounds.min === importedBounds.max ? '' : importedBounds.max)
       setFileInfo({
@@ -1803,11 +1824,21 @@ function AppShell() {
 
   function resetFilters() {
     setSelections(getWorkbookSelections({ datasetType, rows, summaryTables }))
-    setDateFrom(bounds.min)
-    setDateTo(bounds.max === bounds.min ? '' : bounds.max)
+    const defaultDateBounds = getDateBounds(rows, 'documentDate')
+    setDateField('documentDate')
+    setDateFrom(defaultDateBounds.min)
+    setDateTo(defaultDateBounds.max === defaultDateBounds.min ? '' : defaultDateBounds.max)
     setQuery('')
     setOutlierFilter('all')
     setTrendUsageSelection(['CONFIGURATOR', 'MANUAL'])
+  }
+
+  function changeDateField(nextDateField) {
+    if (nextDateField === dateField) return
+    const nextBounds = getDateBounds(rows, nextDateField)
+    setDateField(nextDateField)
+    setDateFrom(nextBounds.min)
+    setDateTo(nextBounds.min === nextBounds.max ? '' : nextBounds.max)
   }
 
   const reportTables = useMemo(() => {
@@ -2120,7 +2151,7 @@ function AppShell() {
                   Quotation trend analysis
                 </h1>
                 <p className="page-subtitle">
-                  {dateFrom
+                  {dateField === 'documentDate' ? 'Document date' : 'Created on'} · {dateFrom
                     ? dateTo
                       ? `${formatDateLabel(dateFrom)} — ${formatDateLabel(dateTo)}`
                       : `${formatDateLabel(dateFrom)} · single day`
@@ -2129,6 +2160,9 @@ function AppShell() {
                 </p>
                 <div className="print-filter-summary">
                   <strong>Applied filters:</strong>
+                  <span>
+                    Date field: {dateField === 'documentDate' ? 'Document date' : 'Created on'}
+                  </span>
                   <span>
                     Date range: {dateFrom
                       ? `${formatDateLabel(dateFrom)}${dateTo ? ` — ${formatDateLabel(dateTo)}` : ' (single day)'}`
@@ -2228,7 +2262,7 @@ function AppShell() {
                       heatmap: materialUsageHeatmap,
                       snapshot: {
                         type: 'quotations',
-                        rows,
+                        rows: rows.map((row) => ({ ...row, date: row[dateField] ?? '' })),
                         selections,
                         filterFields: Object.fromEntries([
                           ...FILTERS.map((filter) => [filter.key, filter.rowKey]),
@@ -2370,6 +2404,21 @@ function AppShell() {
                 hidden={!filtersExpanded}
                 id="dashboard-filter-controls"
               >
+                <div className="date-source-toggle">
+                  <span className="date-source-label">Filter charts by</span>
+                  <span className={dateField === 'documentDate' ? 'is-active' : ''}>Document date</span>
+                  <button
+                    aria-checked={dateField === 'createdOn'}
+                    aria-label={`Use ${dateField === 'documentDate' ? 'created on' : 'document'} date for filtering and charts`}
+                    className="date-source-switch"
+                    onClick={() => changeDateField(dateField === 'documentDate' ? 'createdOn' : 'documentDate')}
+                    role="switch"
+                    type="button"
+                  >
+                    <span />
+                  </button>
+                  <span className={dateField === 'createdOn' ? 'is-active' : ''}>Created on</span>
+                </div>
                 <DateFilterInput
                   label="From"
                   max={bounds.max}

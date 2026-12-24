@@ -1,8 +1,8 @@
-export function getDateBounds(rows) {
+export function getDateBounds(rows, dateField = 'date') {
   let min = ''
   let max = ''
   for (const row of rows) {
-    const date = row.date
+    const date = String(row[dateField] ?? '')
     if (!date) continue
     if (!min || date < min) min = date
     if (!max || date > max) max = date

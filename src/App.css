@@ -1099,6 +1099,59 @@
   font-size: 12px;
 }
 
+.date-source-toggle {
+  display: inline-flex;
+  min-height: 34px;
+  align-items: center;
+  gap: 8px;
+  padding: 0 8px;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.date-source-toggle .is-active {
+  color: var(--text-strong);
+  font-weight: 650;
+}
+
+.date-source-switch {
+  position: relative;
+  display: inline-flex;
+  width: 36px;
+  height: 20px;
+  flex: 0 0 auto;
+  align-items: center;
+  padding: 2px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--border-strong);
+  cursor: pointer;
+  transition: background-color 150ms ease;
+}
+
+.date-source-switch[aria-checked="true"] {
+  background: var(--blue);
+}
+
+.date-source-switch span {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--surface);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
+  transition: transform 150ms ease;
+}
+
+.date-source-switch[aria-checked="true"] span {
+  transform: translateX(16px);
+}
+
+.date-source-switch:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+
 .date-input {
   display: inline-flex;
   height: 34px;
