@@ -1,4 +1,5 @@
 import { getChartColor } from './chartColors.js'
+import { getQuotationAnalyticsBrowserSource } from '../analytics/engine.js'
 
 export async function exportRowsToExcel(rows, columns, fileName) {
   const XLSX = await import('xlsx')
@@ -102,6 +103,7 @@ function buildQuotationSnapshotScript() {
     const data = JSON.parse(document.getElementById('snapshot-model').textContent);
     const controls = document.getElementById('snapshot-controls');
     const source = data.rows || [];
+    ${getQuotationAnalyticsBrowserSource()}
     const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({
       '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
     })[char]);
@@ -224,14 +226,25 @@ function buildQuotationSnapshotScript() {
     }
 
     function groupedRows(rows, dimension = tableDimension) {
+      if (dimension === 'time') {
+        const analytics = globalThis.__QReporterAnalytics;
+        return analytics.aggregateTrendRows(rows, row => bucket(row.date, interval)).map(point => ({
+          key: point.key,
+          label: point.label,
+          configCount: point.CONFIGURATOR.count,
+          manualCount: point.MANUAL.count,
+          configValue: point.CONFIGURATOR.inr,
+          manualValue: point.MANUAL.inr,
+          configConverted: point.CONFIGURATOR.convertedCount,
+          manualConverted: point.MANUAL.convertedCount,
+        }));
+      }
       const groups = new Map();
       rows.forEach(row => {
-        const time = dimension === 'time' ? bucket(row.date, interval) : null;
-        if (dimension === 'time' && !time) return;
         const field = tableDimensions.find(item => item.key === dimension);
-        const value = time?.key ?? String(row[field?.key] || (field?.codeKey ? row[field.codeKey] : '') || '').trim();
-        const label = time?.label ?? (value || 'Unspecified');
-        const key = time?.key ?? (value || 'Unspecified');
+        const value = String(row[field?.key] || (field?.codeKey ? row[field.codeKey] : '') || '').trim();
+        const label = value || 'Unspecified';
+        const key = value || 'Unspecified';
         const point = groups.get(key) || {
           key, label, configCount: 0, manualCount: 0,
           configValue: 0, manualValue: 0, configConverted: 0, manualConverted: 0,
@@ -441,97 +454,13 @@ function buildQuotationSnapshotScript() {
       const dimension = heatmapDimensions.find(item => item.key === heatmapDimension);
       section.hidden = reportGroup !== 'trend' || !dimension;
       if (section.hidden) return;
-
-      const groups = new Map();
-      const addQuotation = (key, label, quotation, itemValue = null) => {
-        const group = groups.get(key) || {
-          key,
-          label,
-          CONFIGURATOR: { documents: new Set(), inr: 0, convertedItems: 0 },
-          MANUAL: { documents: new Set(), inr: 0, convertedItems: 0 },
-        };
-        const usage = quotation.usage === 'CONFIGURATOR' ? 'CONFIGURATOR' : 'MANUAL';
-        group[usage].documents.add(String(quotation.document));
-        if (dimension.key === 'material') {
-          const exchangeRate = quotation.currency === 'INR'
-            ? 1
-            : Number.isFinite(quotation.inr) && Number.isFinite(quotation.amount) &&
-              quotation.amount !== 0
-              ? quotation.inr / quotation.amount
-              : null;
-          const value = parseAmount(itemValue);
-          if (value != null && exchangeRate != null) {
-            group[usage].inr += value * exchangeRate;
-            group[usage].convertedItems += 1;
-          }
-        } else if (quotation.inr != null) {
-          group[usage].inr += quotation.inr;
-          group[usage].convertedItems += 1;
-        }
-        groups.set(key, group);
-      };
-
-      if (dimension.key === 'material') {
-        const selected = new Map(rows.map(row => [String(row.document), row]));
-        for (const sourceRow of data.materialRows || []) {
-          const quotation = selected.get(String(sourceRow.document));
-          if (!quotation) continue;
-          const code = String(sourceRow.code ?? '').trim();
-          const description = String(sourceRow.description ?? '').trim();
-          const fallback = String(sourceRow.fallback ?? '').trim();
-          const key = code || description || fallback || 'Unspecified';
-          const label = code && description ? description + ' (' + code + ')' :
-            code || description || fallback || 'Unspecified';
-          addQuotation(key, label, quotation, sourceRow.itemValue);
-        }
-      } else {
-        for (const quotation of rows) {
-          const rawDescription = String(quotation[dimension.key] ?? '').trim();
-          const rawCode = dimension.codeKey ? String(quotation[dimension.codeKey] ?? '').trim() : '';
-          const key = rawCode || rawDescription || 'Unspecified';
-          const label = rawDescription && rawCode && rawDescription !== rawCode
-            ? rawDescription + ' (' + rawCode + ')'
-            : rawDescription || rawCode || 'Unspecified';
-          addQuotation(key, label, quotation);
-        }
-      }
-
-      const entries = [...groups.values()].map(group => {
-        const CONFIGURATOR = {
-          count: group.CONFIGURATOR.documents.size,
-          inr: group.CONFIGURATOR.inr,
-          convertedItems: group.CONFIGURATOR.convertedItems,
-        };
-        const MANUAL = {
-          count: group.MANUAL.documents.size,
-          inr: group.MANUAL.inr,
-          convertedItems: group.MANUAL.convertedItems,
-        };
-        return {
-          label: group.label,
-          CONFIGURATOR,
-          MANUAL,
-          total: {
-            count: CONFIGURATOR.count + MANUAL.count,
-            inr: CONFIGURATOR.inr + MANUAL.inr,
-            convertedItems: CONFIGURATOR.convertedItems + MANUAL.convertedItems,
-          },
-        };
-      }).sort((left, right) => right.total.count - left.total.count ||
-        left.label.localeCompare(right.label, undefined, { numeric: true, sensitivity: 'base' }));
-      const totals = ['CONFIGURATOR', 'MANUAL'].reduce((result, usage) => {
-        result[usage] = entries.reduce((sum, entry) => ({
-          count: sum.count + entry[usage].count,
-          inr: sum.inr + entry[usage].inr,
-          convertedItems: sum.convertedItems + entry[usage].convertedItems,
-        }), { count: 0, inr: 0, convertedItems: 0 });
-        return result;
-      }, {});
-      totals.total = ['CONFIGURATOR', 'MANUAL'].reduce((sum, usage) => ({
-        count: sum.count + totals[usage].count,
-        inr: sum.inr + totals[usage].inr,
-        convertedItems: sum.convertedItems + totals[usage].convertedItems,
-      }), { count: 0, inr: 0, convertedItems: 0 });
+      const heatmap = globalThis.__QReporterAnalytics.aggregateHeatmap(
+        rows,
+        dimension,
+        data.materialRows || [],
+      );
+      const entries = heatmap.entries;
+      const totals = heatmap.totals;
 
       const query = document.getElementById('snapshot-heatmap-search').value.trim().toLowerCase();
       const matching = entries.filter(row => row.label.toLowerCase().includes(query));
@@ -597,20 +526,38 @@ function buildQuotationSnapshotScript() {
         const field = controls.querySelector('[data-live-filter="' + key + '"]');
         if (field) field.closest('label').hidden = reportGroup !== 'trend';
       }
-      const converted = rows.filter(row => row.inr != null);
-      const total = converted.reduce((sum, row) => sum + row.inr, 0);
+      const analytics = globalThis.__QReporterAnalytics;
+      const metrics = analytics.coreMetrics(rows);
+      const trendPoints = groupedRows(rows).map(point => ({
+        CONFIGURATOR: {
+          count: point.configCount,
+          inr: point.configValue,
+          convertedCount: point.configConverted,
+        },
+        MANUAL: {
+          count: point.manualCount,
+          inr: point.manualValue,
+          convertedCount: point.manualConverted,
+        },
+      }));
+      const trend = analytics.trendInsights(trendPoints);
       const kpis = [
-        ['Quotations', count(rows.length), 'Unique SAP sales documents'],
-        ['Total value · INR', money(total), count(converted.length) + ' converted'],
-        ['Sales organizations', count(new Set(rows.map(row => row.salesOrganization)).size), 'Distinct organizations in selection'],
+        ['Quotations', count(metrics.uniqueDocumentCount), 'Unique SAP sales documents'],
+        ['Total value · INR', money(metrics.convertedInrValue), count(metrics.convertedDocumentCount) + ' converted'],
+        ['Sales organizations', count(metrics.organizationCount), 'Distinct organizations in selection'],
       ];
       document.getElementById('snapshot-kpis').innerHTML = kpis.map(card =>
         '<article class="panel kpi"><span>' + escape(card[0]) + '</span><strong>' +
         escape(card[1]) + '</strong><small>' + escape(card[2]) + '</small></article>',
       ).join('');
+      const conversionCoverage = metrics.uniqueDocumentCount
+        ? metrics.convertedDocumentCount / metrics.uniqueDocumentCount * 100
+        : 0;
       const insights = document.querySelector('[data-insights-list]');
-      insights.innerHTML = '<li>' + count(rows.length) + ' quotations match the active trend filters.</li>' +
-        '<li>' + count(converted.length) + ' quotations contribute to converted INR values.</li>';
+      insights.innerHTML = '<li>' + count(metrics.uniqueDocumentCount) + ' unique quotations match the active filters.</li>' +
+        '<li>' + count(metrics.convertedDocumentCount) + ' quotations (' + conversionCoverage.toFixed(1) +
+        '%) contribute to converted INR values.</li>' +
+        '<li>Config represents ' + trend.configShare.toFixed(1) + '% of filtered quotation volume.</li>';
       renderChart(rows);
       renderTable(rows);
       renderHeatmap(rows);

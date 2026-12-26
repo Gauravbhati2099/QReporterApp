@@ -37,6 +37,7 @@ import PrintPreviewDialog from './PrintPreviewDialog'
 import ReportErrorBoundary from './ReportErrorBoundary'
 import ReportExportMenu from './ReportExportMenu'
 import ReportInsightsSummary from './ReportInsightsSummary'
+import { createAnalyticsEngine } from './analytics/engine'
 import './App.css'
 
 const MASTER_FILTERS = [
@@ -1357,26 +1358,15 @@ function AppShell() {
   }, [filteredRows, outlierFilter, percentileBounds, selectedRows])
 
   const kpis = useMemo(() => {
-    let totalInr = 0
-    let convertedCount = 0
-    const organizations = new Set()
-    const currencies = new Set()
-    for (const row of filteredRows) {
-      if (row.salesOrganization) organizations.add(row.salesOrganization)
-      if (row.inr != null) {
-        totalInr += row.inr
-        convertedCount += 1
-      } else {
-        currencies.add(row.currency)
-      }
-    }
-
+    const metrics = createAnalyticsEngine(filteredRows).metrics()
     return {
-      quotations: filteredRows.length,
-      organizations: organizations.size,
-      totalInr,
-      convertedCount,
-      currencies: [...currencies],
+      quotations: metrics.uniqueDocumentCount,
+      organizations: metrics.organizationCount,
+      totalInr: metrics.convertedInrValue,
+      convertedCount: metrics.convertedDocumentCount,
+      currencies: metrics.currencies,
+      averageDocumentValue: metrics.averageDocumentValue,
+      documentCount: metrics.documentCount,
     }
   }, [filteredRows])
 
@@ -1386,8 +1376,9 @@ function AppShell() {
     const field = report.key
     const isCustomDateDimension = datasetType === 'custom-quotation' &&
       ['createdOn', 'quotationDate', 'validToDate'].includes(field)
-    const results = new Map()
-    for (const row of filteredRows) {
+    return createAnalyticsEngine(filteredRows).aggregateByDimension(report, {
+      datasetType,
+      resolveGroup: (row) => {
       const rawDescription = String(row[field] ?? '').trim()
       const rawCode = report.codeKey ? String(row[report.codeKey] ?? '').trim() : ''
       const masterCode = rawCode || rawDescription
@@ -1401,17 +1392,9 @@ function AppShell() {
         : sourceDescription
       const label = description && code && description !== code ? `${description} (${code})` : description || code || 'Unspecified'
       const identity = code || label
-      const entry = results.get(identity) ?? { label, code, count: 0, inr: 0, CONFIGURATOR: { count: 0, inr: 0 }, MANUAL: { count: 0, inr: 0 } }
-      if (!entry.label || entry.label === entry.code) entry.label = label
-      entry.count += 1
-      entry[row.usage].count += 1
-      if (row.inr != null) {
-        entry.inr += row.inr
-        entry[row.usage].inr += row.inr
-      }
-      results.set(identity, entry)
-    }
-    return [...results.values()].sort((left, right) => left.label.localeCompare(right.label, undefined, { numeric: true, sensitivity: 'base' }))
+      return { label, code, identity }
+      },
+    })
   }, [datasetType, filteredRows, groupBy])
   const chartEntries = reportSummary
   const filteredComparisonRows = useMemo(() => {
@@ -1439,24 +1422,9 @@ function AppShell() {
 
   const trendRows = useMemo(() => {
     if (groupBy !== 'trend') return []
-    const grouped = new Map()
-    for (const row of filteredRows) {
-      const bucket = getTrendBucket(row.date, activeTrendInterval, trendSpanDays)
-      if (!bucket) continue
-      const point = grouped.get(bucket.key) ?? {
-        ...bucket,
-        CONFIGURATOR: { count: 0, inr: 0, convertedCount: 0 },
-        MANUAL: { count: 0, inr: 0, convertedCount: 0 },
-      }
-      const usage = row.usage === 'CONFIGURATOR' ? 'CONFIGURATOR' : 'MANUAL'
-      point[usage].count += 1
-      if (row.inr != null) {
-        point[usage].inr += row.inr
-        point[usage].convertedCount += 1
-      }
-      grouped.set(bucket.key, point)
-    }
-    return [...grouped.values()].sort((left, right) => left.key.localeCompare(right.key))
+    return createAnalyticsEngine(filteredRows).aggregateTrend((row) =>
+      getTrendBucket(row.date, activeTrendInterval, trendSpanDays),
+    )
   }, [activeTrendInterval, filteredRows, groupBy, trendSpanDays])
   const availableTrendTableDimensions = useMemo(
     () => CHART_GROUPS.filter((dimension) =>
@@ -1622,35 +1590,14 @@ function AppShell() {
       config: { count: 0, inr: 0, convertedCount: 0 },
       manual: { count: 0, inr: 0, convertedCount: 0 },
     }
-    const totals = trendRows.reduce((result, point) => {
-      for (const usage of ['CONFIGURATOR', 'MANUAL']) {
-        result[usage].count += point[usage].count
-        result[usage].inr += point[usage].inr
-        result[usage].convertedCount += point[usage].convertedCount
-      }
-      return result
-    }, {
-      CONFIGURATOR: { count: 0, inr: 0, convertedCount: 0 },
-      MANUAL: { count: 0, inr: 0, convertedCount: 0 },
-    })
-    const total = totals.CONFIGURATOR.count + totals.MANUAL.count
-    const configShare = total ? totals.CONFIGURATOR.count / total * 100 : 0
-    const valueShare = totals.CONFIGURATOR.inr + totals.MANUAL.inr
-      ? totals.CONFIGURATOR.inr / (totals.CONFIGURATOR.inr + totals.MANUAL.inr) * 100
-      : null
-    return {
-      configShare,
-      valueShare,
-      countDifference: totals.CONFIGURATOR.count - totals.MANUAL.count,
-      config: totals.CONFIGURATOR,
-      manual: totals.MANUAL,
-    }
-  }, [groupBy, trendRows])
+    return createAnalyticsEngine(filteredRows).trendInsights(trendRows)
+  }, [filteredRows, groupBy, trendRows])
   const trendIntervalLabel = TREND_INTERVALS.find((item) => item.key === activeTrendInterval)?.label ?? 'Weekly'
   const countTotal = chartEntries.reduce((sum, entry) => sum + entry.count, 0)
   const inrTotal = chartEntries.reduce((sum, entry) => sum + entry.inr, 0)
-  const dominantCountGroup = [...chartEntries].sort((left, right) => right.count - left.count)[0]
-  const dominantValueGroup = [...chartEntries].sort((left, right) => Math.abs(right.inr) - Math.abs(left.inr))[0]
+  const dominantGroups = createAnalyticsEngine(filteredRows).dominantGroups(chartEntries)
+  const dominantCountGroup = dominantGroups.byCount
+  const dominantValueGroup = dominantGroups.byValue
   const conversionCoverage = kpis.quotations ? kpis.convertedCount / kpis.quotations * 100 : 0
   const quotationDecisionHelpers = groupBy === 'trend'
     ? [
