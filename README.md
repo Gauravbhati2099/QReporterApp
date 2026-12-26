@@ -9,7 +9,8 @@ The importer accepts quotation exports with either:
 - `Sales document`, `Created By`, `Sales Organization`, `Document Currency`, `Net Value (Header)`, and `Document Date`; or
 - `QUOTATIONNUMBER`, `CREATEDBY`, `SALESORGANIZATION`, `CURRENCY`, `HEADERNETVALUE`, and `CREATEDON`.
 
-Procurement workbooks and the former report library, processing steps, and raw-data pages are no longer supported. Importing validates the file and required columns, normalizes quotation records, and reports invalid or repeated rows.
+Custom quotation workbooks may also include the optional `EMPCODE` and `SOURCE CODE` columns. Filter and heatmap choices use values found in the workbook; `SAP PORTAL` in `SOURCE CODE` is represented as `X`, and blank cells stay blank.
+Procurement workbooks and the former report library, processing steps, and raw-data pages are no longer supported. Importing validates the file and required columns, normalizes quotation records, and reports invalid dates, repeated item rows, and currencies without a configured INR conversion.
 
 ## Trend report
 
@@ -26,6 +27,13 @@ The report is the default page after upload or restore. It includes:
 ```bash
 npm install
 npm run dev
+```
+
+Run the automated tests and linter:
+
+```bash
+npm test
+npm run lint
 ```
 
 Create and preview a production build:

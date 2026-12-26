@@ -21,11 +21,11 @@ const PREVIEW_STYLES = `
   .print-preview-page {
     position: relative;
     width: 1123px;
-    height: 794px;
+    min-height: 794px;
     flex: 0 0 auto;
     box-sizing: border-box;
     padding: 26px;
-    overflow: hidden;
+    overflow: visible;
     background: #fff;
     box-shadow: 0 2px 14px rgb(0 0 0 / 18%);
   }
@@ -38,12 +38,17 @@ const PREVIEW_STYLES = `
   }
   .print-preview-page-content {
     width: 1071px;
-    height: 742px;
-    overflow: hidden;
+    min-height: 742px;
+    overflow: visible;
     background: #fff;
     color-scheme: light;
     print-color-adjust: exact;
     -webkit-print-color-adjust: exact;
+  }
+  .print-preview-page-content,
+  .print-preview-page-content * {
+    max-height: none !important;
+    overflow: visible !important;
   }
   .print-data-table {
     margin: 0;
@@ -133,9 +138,60 @@ const PREVIEW_STYLES = `
     background: #fff !important;
   }
   .topbar, .app-footer, .heading-actions,
-  .filter-panel, .table-panel, .theme-menu,
+  .filter-panel, .theme-menu,
   .local-badge, .chart-controls {
     display: none !important;
+  }
+  .app-shell.is-presenting .table-panel {
+    display: block !important;
+  }
+  .app-shell.is-presenting .table-panel .table-tools,
+  .app-shell.is-presenting .table-panel .table-more,
+  .app-shell.is-presenting .table-panel .table-footer {
+    display: none !important;
+  }
+  .app-shell.is-presenting .material-usage-heatmap {
+    margin: 0 0 12px !important;
+  }
+  .app-shell.is-presenting .material-usage-heatmap table {
+    min-width: 0 !important;
+    width: 100%;
+    table-layout: fixed;
+    font-size: 8px;
+  }
+  .app-shell.is-presenting .material-usage-heatmap th,
+  .app-shell.is-presenting .material-usage-heatmap td {
+    padding: 4px;
+  }
+  .app-shell.is-presenting .material-usage-heatmap th:first-child {
+    width: 16%;
+  }
+  .app-shell.is-presenting .material-heatmap-cell {
+    min-width: 0 !important;
+  }
+  .app-shell.is-presenting .material-heatmap-cell small {
+    max-width: none;
+    font-size: 7px;
+  }
+  .print-heatmap-table {
+    table-layout: fixed !important;
+  }
+  .print-heatmap-table th,
+  .print-heatmap-table td {
+    min-width: 0 !important;
+    padding: 5px 4px !important;
+  }
+  .print-heatmap-table .print-heatmap-label {
+    width: 18%;
+  }
+  .print-heatmap-cell strong {
+    display: block;
+  }
+  .print-heatmap-cell small {
+    display: block;
+    margin-top: 3px;
+    color: #555;
+    font-size: 7px;
   }
   .app-shell.is-presenting .presentation-filters { display: flex !important; }
   .print-filter-summary { display: flex !important; }
@@ -213,7 +269,8 @@ const PREVIEW_STYLES = `
       page-break-after: auto;
     }
     .print-preview-page-number { display: none; }
-    .app-shell.is-presenting .presentation-filters { display: flex !important; }
+    .app-shell.is-presenting .presentation-filters,
+    .print-filter-summary { display: none !important; }
   }
 `
 
@@ -318,6 +375,155 @@ function getTablePrintUnits(tables, previewDocument, measureWorkspace, contentHe
   return units
 }
 
+function getHeatmapPrintUnits(table, previewDocument, measureWorkspace, contentHeight) {
+  if (!table) return []
+
+  const units = []
+  const sourceRows = table.rows.length ? table.rows : [null]
+  let start = 0
+  let rowLimit = 8
+  let pageIndex = 0
+
+  while (start < sourceRows.length) {
+    const rows = sourceRows.slice(start, start + rowLimit)
+    const page = previewDocument.createElement('section')
+    page.className = 'panel print-data-table'
+    const heading = previewDocument.createElement('h2')
+    heading.textContent = `${table.title}${pageIndex ? ' (continued)' : ''}`
+    page.appendChild(heading)
+    if (table.description && pageIndex === 0) {
+      const description = previewDocument.createElement('p')
+      description.textContent = table.description
+      page.appendChild(description)
+    }
+
+    const outputTable = previewDocument.createElement('table')
+    outputTable.className = 'print-heatmap-table'
+    const head = outputTable.createTHead()
+    const metricRow = head.insertRow()
+    const labelHead = previewDocument.createElement('th')
+    labelHead.className = 'print-heatmap-label'
+    labelHead.rowSpan = 2
+    labelHead.textContent = table.columns[0].label
+    metricRow.appendChild(labelHead)
+    const countHead = previewDocument.createElement('th')
+    countHead.colSpan = 3
+    countHead.textContent = 'Quotation count'
+    metricRow.appendChild(countHead)
+    const valueHead = previewDocument.createElement('th')
+    valueHead.colSpan = 3
+    valueHead.textContent = 'Converted value (INR)'
+    metricRow.appendChild(valueHead)
+
+    const seriesRow = head.insertRow()
+    ;['Config', 'Manual', 'Total', 'Config', 'Manual', 'Total'].forEach((label) => {
+      const cell = previewDocument.createElement('th')
+      cell.textContent = label
+      seriesRow.appendChild(cell)
+    })
+
+    const body = outputTable.createTBody()
+    for (const row of rows) {
+      const outputRow = body.insertRow()
+      if (!row) {
+        const cell = outputRow.insertCell()
+        cell.colSpan = 7
+        cell.textContent = 'No rows match the active filters.'
+        continue
+      }
+
+      const labelCell = outputRow.insertCell()
+      labelCell.textContent = table.columns[0].getValue(row)
+
+      const countValues = [
+        ['CONFIGURATOR', row.CONFIGURATOR.count],
+        ['MANUAL', row.MANUAL.count],
+        ['total', row.total.count],
+      ]
+      const countTotals = table.footerRow?.CONFIGURATOR?.count
+        ?? table.footerRow?.total?.count
+        ?? countValues.reduce((sum, [, value]) => sum + (Number(value) || 0), 0)
+
+      countValues.forEach(([key, value], index) => {
+        const cell = outputRow.insertCell()
+        cell.className = 'print-heatmap-cell'
+        const shade = index === 2 ? '#eef1f4' : key === 'CONFIGURATOR' ? '#3455a6' : '#ba6037'
+        const share = countTotals ? Math.min(1, Math.abs(value / countTotals)) : 0
+        cell.style.backgroundColor = index === 2
+          ? shade
+          : `rgba(${key === 'CONFIGURATOR' ? '52,85,166' : '186,96,55'}, ${0.06 + share * 0.25})`
+        const strong = previewDocument.createElement('strong')
+        strong.textContent = table.columns[index + 1].format(value, row)
+        const small = previewDocument.createElement('small')
+        small.textContent = row.total.count ? `${((value / row.total.count) * 100).toFixed(1)}% of group` : '—'
+        cell.append(strong, small)
+      })
+
+      const valueValues = [
+        ['CONFIGURATOR', row.CONFIGURATOR.inr, row.CONFIGURATOR.convertedItems],
+        ['MANUAL', row.MANUAL.inr, row.MANUAL.convertedItems],
+        ['total', row.total.inr, row.total.convertedItems],
+      ]
+      valueValues.forEach(([key, value, converted], index) => {
+        const cell = outputRow.insertCell()
+        cell.className = 'print-heatmap-cell'
+        const totalValue = key === 'total'
+          ? table.footerRow?.total?.inr
+          : table.footerRow?.[key]?.inr
+        const share = totalValue ? Math.min(1, Math.abs(value / totalValue)) : 0
+        cell.style.backgroundColor = index === 2
+          ? '#eef1f4'
+          : `rgba(${key === 'CONFIGURATOR' ? '52,85,166' : '186,96,55'}, ${0.06 + share * 0.25})`
+        const strong = previewDocument.createElement('strong')
+        strong.textContent = converted ? table.columns[index + 4].format(value, row) : '—'
+        const small = previewDocument.createElement('small')
+        small.textContent = row.total.inr ? `${((value / row.total.inr) * 100).toFixed(1)}% of group` : '—'
+        cell.append(strong, small)
+      })
+    }
+
+    if (start + rows.length >= sourceRows.length && table.footerRow) {
+      const foot = outputTable.createTFoot()
+      const footerRow = foot.insertRow()
+      const labelCell = previewDocument.createElement('td')
+      labelCell.textContent = table.footerRow.label
+      footerRow.appendChild(labelCell)
+      ;[
+        table.columns[1].format(table.footerRow.CONFIGURATOR.count, table.footerRow),
+        table.columns[2].format(table.footerRow.MANUAL.count, table.footerRow),
+        table.columns[3].format(table.footerRow.total.count, table.footerRow),
+      ].forEach((value) => {
+        const cell = footerRow.insertCell()
+        cell.textContent = value
+      })
+      ;[
+        table.footerRow.CONFIGURATOR.convertedItems ? table.columns[4].format(table.footerRow.CONFIGURATOR.inr, table.footerRow) : '—',
+        table.footerRow.MANUAL.convertedItems ? table.columns[5].format(table.footerRow.MANUAL.inr, table.footerRow) : '—',
+        table.footerRow.total.convertedItems ? table.columns[6].format(table.footerRow.total.inr, table.footerRow) : '—',
+      ].forEach((value) => {
+        const cell = footerRow.insertCell()
+        cell.textContent = value
+      })
+    }
+
+    page.appendChild(outputTable)
+    measureWorkspace.appendChild(page)
+    const pageHeight = page.getBoundingClientRect().height
+    page.remove()
+
+    if (pageHeight > contentHeight && rowLimit > 1) {
+      rowLimit = Math.max(1, Math.floor(rowLimit / 2))
+      continue
+    }
+
+    units.push({ element: page, type: 'normal' })
+    start += rows.length
+    pageIndex += 1
+  }
+
+  return units
+}
+
 export default function PrintPreviewDialog({ open, onClose, tables = [] }) {
   const frameRef = useRef(null)
   const closeButtonRef = useRef(null)
@@ -397,14 +603,53 @@ export default function PrintPreviewDialog({ open, onClose, tables = [] }) {
           if (cancelled) return
 
           const contentHeight = 742
+          const domUnits = getPrintUnits(measureWorkspace, previewDocument)
+          const headingUnit = domUnits.find(({ element }) => element?.matches?.('.page-heading'))
+          const kpiUnit = domUnits.find(({ element }) => element?.matches?.('.kpi-grid'))
+          const heatmapUnit = domUnits.find(({ element }) => element?.matches?.('.material-usage-heatmap'))
+          const remainingDomUnits = domUnits.filter((unit) =>
+            unit !== headingUnit &&
+            unit !== kpiUnit &&
+            unit !== heatmapUnit &&
+            !unit.elements?.some((element) => element.matches('.material-usage-heatmap')) &&
+            !unit.element?.matches?.('.trend-table-panel')
+          )
+          const summaryUnits = getTablePrintUnits(
+            tables.filter((table) => table.sheetName !== 'Usage Heatmap'),
+            previewDocument,
+            measureWorkspace,
+            contentHeight,
+          )
+          const heatmapTable = tables.find((table) =>
+            table.sheetName?.toLowerCase().includes('heatmap') ||
+            table.title?.toLowerCase().includes('heatmap')
+          )
+          const generatedHeatmapUnits = getHeatmapPrintUnits(
+            heatmapTable,
+            previewDocument,
+            measureWorkspace,
+            contentHeight,
+          )
+          const heatmapUnits = generatedHeatmapUnits.length
+            ? generatedHeatmapUnits.map((unit, index) => ({ ...unit, startsPage: index === 0 }))
+            : heatmapUnit
+              ? [{ ...heatmapUnit, startsPage: true }]
+              : []
           const printUnits = [
-            ...getPrintUnits(measureWorkspace, previewDocument),
-            ...getTablePrintUnits(tables, previewDocument, measureWorkspace, contentHeight),
+            ...(headingUnit ? [headingUnit] : []),
+            ...(kpiUnit ? [kpiUnit] : []),
+            ...summaryUnits,
+            ...heatmapUnits,
+            ...remainingDomUnits,
           ]
           const pages = [[]]
           let currentHeight = 0
 
           for (const unit of printUnits) {
+            if (unit.startsPage && pages.at(-1).length) {
+              pages.push([])
+              currentHeight = 0
+            }
             const blockHeight = unit.type === 'chart-row'
               ? Math.max(...unit.elements.map((element) => element.getBoundingClientRect().height)) + 12
               : (() => {

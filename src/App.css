@@ -1099,6 +1099,59 @@
   font-size: 12px;
 }
 
+.date-source-toggle {
+  display: inline-flex;
+  min-height: 34px;
+  align-items: center;
+  gap: 8px;
+  padding: 0 8px;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.date-source-toggle .is-active {
+  color: var(--text-strong);
+  font-weight: 650;
+}
+
+.date-source-switch {
+  position: relative;
+  display: inline-flex;
+  width: 36px;
+  height: 20px;
+  flex: 0 0 auto;
+  align-items: center;
+  padding: 2px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--border-strong);
+  cursor: pointer;
+  transition: background-color 150ms ease;
+}
+
+.date-source-switch[aria-checked="true"] {
+  background: var(--blue);
+}
+
+.date-source-switch span {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--surface);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
+  transition: transform 150ms ease;
+}
+
+.date-source-switch[aria-checked="true"] span {
+  transform: translateX(16px);
+}
+
+.date-source-switch:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+
 .date-input {
   display: inline-flex;
   height: 34px;
@@ -4025,6 +4078,11 @@
     animation: chart-expand-enter 360ms cubic-bezier(0.2, 0.75, 0.25, 1) both;
   }
 
+  .trend-chart-grid:has(.trend-chart-panel.is-expanded) .trend-chart-panel:not(.is-expanded) {
+    visibility: hidden;
+    pointer-events: none;
+  }
+
   .trend-chart-panel.is-expanded .panel-heading h2 {
     font-size: clamp(20px, 2.5vw, 30px);
   }
@@ -4090,20 +4148,6 @@
   @keyframes chart-backdrop-enter {
     from { opacity: 0; }
     to { opacity: 1; }
-  }
-
-  ::view-transition-group(quotation-volume-chart),
-  ::view-transition-group(converted-quotation-value-chart) {
-    animation-duration: 380ms;
-    animation-timing-function: cubic-bezier(0.2, 0.75, 0.25, 1);
-  }
-
-  ::view-transition-old(quotation-volume-chart),
-  ::view-transition-new(quotation-volume-chart),
-  ::view-transition-old(converted-quotation-value-chart),
-  ::view-transition-new(converted-quotation-value-chart) {
-    height: 100%;
-    object-fit: contain;
   }
 
   .trend-insights-grid {
@@ -4262,10 +4306,6 @@
       transform: none;
     }
 
-    ::view-transition-group(quotation-volume-chart),
-    ::view-transition-group(converted-quotation-value-chart) {
-      animation-duration: 0.01ms;
-    }
   }
 }
 

@@ -4,7 +4,7 @@ import {
   isValidCustomDate,
 } from './reportData.js'
 export const CONFIGURATOR_ID = '12MM102101'
-export const PARSED_RESULT_CACHE_VERSION = 1
+export const PARSED_RESULT_CACHE_VERSION = 3
 
 
 export const EXCHANGE_RATES = Object.freeze({
@@ -88,10 +88,12 @@ const CUSTOM_QUOTATION_COLUMNS = {
   salesOrganization: ['salesorganization', 'SALESORGANIZATION'],
   currency: ['currency', 'CURRENCY'],
   amount: ['headernetvalue', 'HEADERNETVALUE'],
-  date: ['createdon', 'CREATEDON'],
+  date: [['createdon', 'createdondate'], 'Created On'],
 }
 
 const QUOTATION_DETAIL_FIELDS = [
+  ['createdOn', ['createdon', 'Created On', 'createdondate', 'Created On Date']],
+  ['documentDate', ['documentdate', 'Document Date']],
   ['customerReferenceHeader', ['customerreferenceheader', 'Customer Reference (Header)']],
   ['soldToPartyName', ['soldtopartyname', 'Sold-To Party Name']],
   ['salesDocumentType', ['salesdocumenttype', 'Sales Document Type']],
@@ -131,9 +133,11 @@ const QUOTATION_DETAIL_FIELDS = [
 ]
 
 const CUSTOM_QUOTATION_DETAIL_FIELDS = [
-  ['createdOn', ['createdon', 'CREATEDON']],
+  ['createdOn', ['createdon', 'CREATEDON', 'createdondate', 'Created On Date']],
   ['documentDate', ['documentdate', 'DOCUMENTDATE']],
   ['quotationDate', ['quotationdate', 'QUOTATIONDATE']],
+  ['empCode', ['empcode', 'EMPCODE']],
+  ['sourceCode', ['sourcecode', 'SOURCE CODE']],
   ['customerCode', ['customercode', 'CUSTOMERCODE']],
   ['soldToPartyName', ['customercode', 'CUSTOMERCODE']],
   ['documentCategory', ['documentcategory', 'DOCUMENTCATEGORY']],
@@ -160,6 +164,8 @@ const DATE_DETAIL_FIELD_LIST = [...DATE_DETAIL_FIELDS]
 const AMOUNT_DETAIL_FIELDS = new Set(['netPrice', 'netValueItem', 'orderQuantityItem'])
 const ALL_DETAIL_FIELDS = [...QUOTATION_DETAIL_FIELDS, ...CUSTOM_QUOTATION_DETAIL_FIELDS]
 const CUSTOM_QUOTATION_HEADER_FIELDS = [
+  'empCode',
+  'sourceCode',
   'customerCode',
   'soldToPartyName',
   'documentCategory',
@@ -198,6 +204,11 @@ const normalizeHeader = (value) =>
     .replace(/[^a-z0-9]/g, '')
 
 const asText = (value) => String(value ?? '').trim()
+
+function normalizeSourceCode(value) {
+  const text = asText(value)
+  return text.toUpperCase() === 'SAP PORTAL' ? 'X' : text
+}
 
 function parseAmount(value) {
   if (typeof value === 'number') {
@@ -250,11 +261,15 @@ function parseDate(value, date1904 = false, dayFirst = false) {
 }
 
 function findHeaderRow(matrix, requiredColumns = REQUIRED_COLUMNS) {
-  const requiredNames = Object.values(requiredColumns).map(([normalized]) => normalized)
+  const requiredNames = Object.values(requiredColumns).map(([names]) =>
+    Array.isArray(names) ? names : [names],
+  )
   return matrix.findIndex(
     (row, index) =>
       index < 30 &&
-      requiredNames.every((name) => row.some((cell) => normalizeHeader(cell) === name)),
+      requiredNames.every((names) =>
+        row.some((cell) => names.includes(normalizeHeader(cell))),
+      ),
   )
 }
 
@@ -263,7 +278,8 @@ function buildColumnPositions(headers, requiredColumns = REQUIRED_COLUMNS, detai
   const missing = []
 
   for (const [field, [normalized, label]] of Object.entries(requiredColumns)) {
-    const position = headers.findIndex((header) => normalizeHeader(header) === normalized)
+    const names = Array.isArray(normalized) ? normalized : [normalized]
+    const position = headers.findIndex((header) => names.includes(normalizeHeader(header)))
     if (position < 0) {
       missing.push(label)
     } else {
@@ -310,6 +326,9 @@ function parseRows(
       const cell = sheet[`${column}${rowNumber}`]
       return String(cell?.w ?? cell?.v ?? '')
     })
+    if (customQuotation && positions.sourceCode != null) {
+      sourceValues[positions.sourceCode] = normalizeSourceCode(sourceValues[positions.sourceCode])
+    }
 
     if (!document) {
       if (sourceValues.some((cell) => cell.trim() !== '')) {

@@ -22,7 +22,7 @@ import {
   isValidCustomDate,
   parseDateFilterValue,
 } from './lib/reportData'
-import { getInquiryMasterDescription } from './lib/inquiryMaster'
+import { getInquiryMasterDescription, getInquiryMasterLabel } from './lib/inquiryMaster'
 import { readWorkbookInWorker } from './lib/workbookClient'
 import {
   clearWorkbookData,
@@ -32,6 +32,15 @@ import {
   saveWorkbook,
 } from './lib/workbookStorage'
 import { getChartColor } from './lib/chartColors'
+import {
+  getLargestTrendCountGap,
+  getTrendPointMarkerOffset,
+  getTrendTooltipPosition,
+  hasOverlappingTrendPoint,
+  isTrendPointActivationKey,
+  toggleSelectedTrendPoint,
+} from './lib/trendChart.js'
+import { getWorkbookImportSummary } from './lib/workbookSummary.js'
 import { useAppStore } from './store/useAppStore'
 import PrintPreviewDialog from './PrintPreviewDialog'
 import ReportErrorBoundary from './ReportErrorBoundary'
@@ -50,9 +59,13 @@ const MASTER_FILTERS = [
   { key: 'usageType', label: 'Usage type', rowKey: 'usageType', masterField: 'usageType' },
   { key: 'region', label: 'Region', rowKey: 'region' },
   { key: 'productGroup', label: 'Product group', rowKey: 'productGroup' },
+  { key: 'empCodes', label: 'Employee code', rowKey: 'empCode' },
+  { key: 'sourceCodes', label: 'Source code', rowKey: 'sourceCode' },
 ]
 
 const CUSTOM_QUOTATION_HEADER_FIELDS = [
+  'empCode',
+  'sourceCode',
   'customerCode',
   'soldToPartyName',
   'documentCategory',
@@ -95,6 +108,8 @@ const CHART_GROUPS = [
   { key: 'createdBy', label: 'Created by' },
   { key: 'usage', label: 'Usage group' },
   { key: 'currency', label: 'Currency' },
+  { key: 'empCode', label: 'Employee code' },
+  { key: 'sourceCode', label: 'Source code' },
   { key: 'customerCode', label: 'Customer code' },
   { key: 'documentCategory', label: 'Document category' },
   { key: 'usageType', label: 'Usage type' },
@@ -179,7 +194,15 @@ function getComparisonSortValue(entry, key) {
 
 function UsageTrendChart({ title, subtitle, series, formatValue, transitionName, currencyScale = false, wholeNumberScale = false }) {
   const [isExpanded, setIsExpanded] = useState(false)
-  const [activePoint, setActivePoint] = useState(null)
+  const [activePointState, setActivePointState] = useState(() => ({ series, point: null }))
+  const [selectionState, setSelectionState] = useState(() => ({ series, points: {} }))
+  const activePoint = activePointState.series === series ? activePointState.point : null
+  const selectedPoints = selectionState.series === series ? selectionState.points : {}
+  const setActivePoint = (point) => setActivePointState({ series, point })
+  const updateSelectedPoints = (update) => setSelectionState((current) => ({
+    series,
+    points: update(current.series === series ? current.points : {}),
+  }))
   const width = 760
   const height = 300
   // Currency ticks can be much wider than count/percentage labels. Reserve
@@ -215,11 +238,7 @@ function UsageTrendChart({ title, subtitle, series, formatValue, transitionName,
     : [...new Set(Array.from({ length: axisLabelCount }, (_, index) => Math.round(index * (pointCount - 1) / (axisLabelCount - 1))))]
   const toggleExpanded = () => {
     const nextExpanded = !isExpanded
-    if (typeof document.startViewTransition === 'function') {
-    document.startViewTransition(() => setIsExpanded(nextExpanded))
-    } else {
     setIsExpanded(nextExpanded)
-    }
     setActivePoint(null)
   }
 
@@ -245,10 +264,9 @@ function UsageTrendChart({ title, subtitle, series, formatValue, transitionName,
     aria-modal={isExpanded || undefined}
     className={`panel trend-chart-panel${isExpanded ? ' is-expanded' : ''}`}
     onDoubleClick={(event) => {
-      if (!event.target.closest('button')) toggleExpanded()
+      if (!event.target.closest('button, [role="button"]')) toggleExpanded()
     }}
     role={isExpanded ? 'dialog' : undefined}
-    style={{ viewTransitionName: transitionName }}
     >
     <div className="panel-heading">
       <div><h2 id={`${transitionName}-title`}>{title}</h2><p>{subtitle}</p></div>
@@ -276,40 +294,88 @@ function UsageTrendChart({ title, subtitle, series, formatValue, transitionName,
               const y = inset.top + plotHeight * index / (axisTicks.length - 1)
               return <g key={index}><line className="trend-grid-line" x1={inset.left} x2={width - inset.right} y1={y} y2={y} /><text className="trend-axis-label" textAnchor="end" x={inset.left - 8} y={y + 4}>{axisFormatter(value)}</text></g>
             })}
-            {visibleSeries.map((item) => {
+            {visibleSeries.map((item, seriesIndex) => {
               const validPoints = item.points.flatMap((point, index) => Number.isFinite(point.value) ? [{
                 ...point,
+                pointIndex: index,
+                seriesKey: item.key,
                 seriesLabel: item.label,
                 color: item.color,
                 x: inset.left + (pointCount < 2 ? plotWidth / 2 : index / (pointCount - 1) * plotWidth),
                 y: inset.top + plotHeight - (axisMaximum ? point.value / axisMaximum : 0) * plotHeight,
               }] : [])
               const path = validPoints.map((point, index) => `${index ? 'L' : 'M'} ${point.x.toFixed(1)} ${point.y.toFixed(1)}`).join(' ')
-              return <g key={item.key}><path d={path} fill="none" stroke={item.color} strokeLinecap="round" strokeLinejoin="round" strokeWidth="3" />{validPoints.map((point) => <circle
-                aria-label={`${item.label}, ${point.label}: ${formatValue(point.value)}`}
-                cx={point.x}
-                cy={point.y}
-                fill={item.color}
-                key={point.key}
-                onBlur={() => setActivePoint(null)}
-                onFocus={() => setActivePoint(point)}
-                onPointerEnter={() => setActivePoint(point)}
-                onPointerLeave={() => setActivePoint(null)}
-                r="6"
-                stroke="var(--surface)"
-                strokeWidth="2"
-                tabIndex="0"
-              ><title>{`${item.label} · ${point.label} — ${formatValue(point.value)}`}</title></circle>)}</g>
+              return <g key={item.key}><path d={path} fill="none" stroke={item.color} strokeLinecap="round" strokeLinejoin="round" strokeWidth="3" />{validPoints.map((point) => {
+                const otherValues = visibleSeries.flatMap((otherSeries) => {
+                  if (otherSeries.key === item.key) return []
+                  return [otherSeries.points[point.pointIndex]?.value]
+                })
+                const hasOverlappingPoint = hasOverlappingTrendPoint(
+                  point.value,
+                  otherValues,
+                  axisMaximum,
+                  plotHeight,
+                )
+                const markerX = point.x + getTrendPointMarkerOffset(
+                  seriesIndex,
+                  visibleSeries.length,
+                  hasOverlappingPoint,
+                )
+                const isSelected = selectedPoints[item.key]?.key === point.key
+                const selectablePoint = { ...point, x: markerX }
+                const selectPoint = () => {
+                  if (isSelected) {
+                    setActivePoint(null)
+                  }
+                  updateSelectedPoints((current) => toggleSelectedTrendPoint(
+                    current,
+                    item.key,
+                    selectablePoint,
+                  ))
+                }
+                return <g key={point.key}>
+                  {isSelected && <circle cx={markerX} cy={point.y} fill="none" pointerEvents="none" r="10" stroke="var(--ui-accent)" strokeWidth="2" />}
+                  <circle
+                    aria-label={`${item.label}, ${point.label}: ${formatValue(point.value)}`}
+                    aria-pressed={isSelected}
+                    cx={markerX}
+                    cy={point.y}
+                    fill={item.color}
+                    onBlur={() => setActivePoint(null)}
+                    onClick={selectPoint}
+                    onFocus={() => setActivePoint(selectablePoint)}
+                    onKeyDown={(event) => {
+                      if (isTrendPointActivationKey(event.key)) {
+                        event.preventDefault()
+                        selectPoint()
+                      }
+                    }}
+                    onPointerEnter={() => setActivePoint(selectablePoint)}
+                    onPointerLeave={() => setActivePoint(null)}
+                    r="6"
+                    role="button"
+                    stroke="var(--surface)"
+                    strokeWidth="2"
+                    tabIndex="0"
+                  ><title>{`${item.label} · ${point.label} — ${formatValue(point.value)}`}</title></circle>
+                </g>
+              })}</g>
             })}
-            {activePoint && (() => {
-              const label = `${activePoint.seriesLabel} · ${activePoint.axisLabel ?? activePoint.label}: ${formatValue(activePoint.value)}`
-              const tooltipWidth = Math.min(width - 16, Math.max(120, label.length * 6.5 + 20))
-              const x = Math.min(Math.max(8, activePoint.x - tooltipWidth / 2), width - tooltipWidth - 8)
-              const y = Math.max(8, activePoint.y - 42)
-              return <g aria-label={label} className="trend-point-tooltip" pointerEvents="none">
-                <rect height="32" rx="8" style={{ fill: 'var(--surface)', stroke: activePoint.color }} width={tooltipWidth} x={x} y={y} />
-                <text className="trend-point-tooltip-label" x={x + 10} y={y + 21}>{label}</text>
-              </g>
+            {(activePoint || Object.keys(selectedPoints).length > 0) && (() => {
+              const points = activePoint
+                ? [activePoint]
+                : Object.values(selectedPoints).filter((point) => visibleSeries.some((item) => item.key === point.seriesKey))
+              const placedTooltips = []
+              return points.map((point) => {
+                const label = `${point.seriesLabel} · ${point.label}: ${formatValue(point.value)}`
+                const requestedWidth = Math.max(120, label.length * 6.5 + 20)
+                const position = getTrendTooltipPosition(point, requestedWidth, placedTooltips, width, height)
+                placedTooltips.push(position)
+                return <g aria-label={label} className="trend-point-tooltip" key={point.seriesKey} pointerEvents="none">
+                  <rect height={position.height} rx="8" style={{ fill: 'var(--surface)', stroke: point.color }} width={position.width} x={position.x} y={position.y} />
+                  <text className="trend-point-tooltip-label" x={position.x + 10} y={position.y + 21}>{label}</text>
+                </g>
+              })
             })()}
             {labelIndexes.map((index) => {
               const item = series.find((entry) => entry.points[index])
@@ -321,7 +387,7 @@ function UsageTrendChart({ title, subtitle, series, formatValue, transitionName,
           </svg>
         </div>
       ) : <div className="chart-empty">No dated quotations match these filters.</div>}
-      <p className="chart-expand-hint">Double-click the chart to expand · hover or focus a point to see its value</p>
+      <p className="chart-expand-hint">Double-click the chart to expand · hover or focus a point to preview it, or select one point on each line to compare them</p>
     </article>
     {isExpanded && <button
       aria-label="Close expanded chart"
@@ -400,11 +466,9 @@ function buildMaterialUsageHeatmap(quotationRows, sourceRows, sourceColumns, dim
     for (const quotation of quotationRows) {
       const rawDescription = String(quotation[dimension.key] ?? '').trim()
       const rawCode = dimension.codeKey ? String(quotation[dimension.codeKey] ?? '').trim() : ''
-      const masterCode = rawCode || rawDescription
-      const masterDescription = getInquiryMasterDescription(dimension.codeKey ?? dimension.key, masterCode)
-      const label = rawDescription && rawCode && rawDescription !== rawCode
-        ? `${rawDescription} (${rawCode})`
-        : rawDescription || masterDescription || rawCode || 'Unspecified'
+      const label = dimension.key === 'sourceCode'
+        ? getSourceCodeLabel(rawDescription)
+        : getInquiryMasterLabel(dimension.codeKey ?? dimension.key, rawDescription, rawCode)
       const key = rawCode || rawDescription || label
       const group = groups.get(key) ?? {
         key,
@@ -910,7 +974,16 @@ function makeCsv(rows, columns) {
 }
 
 function normalizeCachedCustomQuotation(imported) {
-  if (imported?.datasetType !== 'custom-quotation') return imported
+  if (!imported?.rows) return imported
+  if (imported.datasetType !== 'custom-quotation') {
+    return {
+      ...imported,
+      rows: imported.rows.map((row) => ({
+        ...row,
+        documentDate: row.documentDate || row.date || '',
+      })),
+    }
+  }
 
   const rows = imported.rows
     .filter((row) =>
@@ -920,7 +993,12 @@ function normalizeCachedCustomQuotation(imported) {
         (field) => !row[field] || isValidCustomDate(row[field]),
       ),
     )
-    .map((row) => ({ ...row, date: row.createdOn }))
+    .map((row) => ({
+      ...row,
+      createdOn: row.createdOn || row.date,
+      documentDate: row.documentDate || '',
+      date: row.createdOn || row.date,
+    }))
   const datesByDocument = new Map(rows.map((row) => [String(row.document), row.createdOn]))
   const originalSourceRows = imported.sourceRows ?? imported.rows
   const sourceRows = originalSourceRows
@@ -995,6 +1073,12 @@ function getMasterFilterLabel(masterField, value) {
   return description ? `${description} (${value})` : value
 }
 
+function getSourceCodeLabel(value) {
+  const code = String(value ?? '').trim()
+  if (!code) return 'Unspecified'
+  return code === 'X' ? 'SAP PORTAL (X)' : code
+}
+
 function getWorkbookSelections(imported) {
   const cachedOptions = imported.summaryTables?.options ?? {}
   return Object.fromEntries(WORKBOOK_FILTERS.map((filter) => [
@@ -1041,14 +1125,14 @@ function DateFilterInput({ label, value, min, max, onChange }) {
           <input
             aria-describedby={isInvalid ? hintId : undefined}
             aria-invalid={isInvalid || undefined}
-            aria-label={`${label} date, enter DDMMYYYY`}
+            aria-label={`${label} date, enter DD-MM-YYYY or DD/MM/YYYY`}
             autoComplete="off"
             className="date-text-input"
             inputMode="numeric"
             maxLength={10}
             onChange={handleTextChange}
-            placeholder="DDMMYYYY"
-            title="Enter DDMMYYYY, or use the calendar picker."
+            placeholder="DD/MM/YYYY"
+            title="Enter DD-MM-YYYY or DD/MM/YYYY, or use the calendar picker."
             type="text"
             value={draft}
           />
@@ -1066,7 +1150,7 @@ function DateFilterInput({ label, value, min, max, onChange }) {
         </span>
         {isInvalid && (
           <small className="date-input-error" id={hintId}>
-            Enter a valid DDMMYYYY date, or choose one from the calendar.
+            Enter a valid date as DD-MM-YYYY or DD/MM/YYYY, or choose one from the calendar.
           </small>
         )}
       </span>
@@ -1100,13 +1184,17 @@ function AppShell() {
   const [trendTableDimension, setTrendTableDimension] = useState('time')
   const [trendTableSearch, setTrendTableSearch] = useState('')
   const [visibleTrendCount, setVisibleTrendCount] = useState(100)
-  const [heatmapDimension, setHeatmapDimension] = useState('material')
+  const [heatmapDimension, setHeatmapDimension] = useState('productGroup')
   const [visibleComparisonCount, setVisibleComparisonCount] = useState(50)
+  const [periodComparisonMode, setPeriodComparisonMode] = useState('none')
+  const [periodComparisonDateFrom, setPeriodComparisonDateFrom] = useState('')
+  const [periodComparisonDateTo, setPeriodComparisonDateTo] = useState('')
   const isRestoring = useAppStore((state) => state.isRestoring)
   const rows = useAppStore((state) => state.rows)
   const datasetType = useAppStore((state) => state.datasetType)
   const summaryTables = useAppStore((state) => state.summaryTables)
   const selections = useAppStore((state) => state.selections)
+  const dateField = useAppStore((state) => state.dateField)
   const dateFrom = useAppStore((state) => state.dateFrom)
   const dateTo = useAppStore((state) => state.dateTo)
   const groupBy = useAppStore((state) => state.groupBy)
@@ -1124,6 +1212,7 @@ function AppShell() {
   const setDatasetType = useAppStore((state) => state.setDatasetType)
   const setSummaryTables = useAppStore((state) => state.setSummaryTables)
   const setSelections = useAppStore((state) => state.setSelections)
+  const setDateField = useAppStore((state) => state.setDateField)
   const setDateFrom = useAppStore((state) => state.setDateFrom)
   const setDateTo = useAppStore((state) => state.setDateTo)
   const setGroupBy = useAppStore((state) => state.setGroupBy)
@@ -1177,13 +1266,14 @@ function AppShell() {
         imported = normalizeCachedCustomQuotation(imported)
         if (!active) return
 
-        const importedBounds = imported.summaryTables?.dateBounds ?? getDateBounds(imported.rows)
+        const importedBounds = getDateBounds(imported.rows, 'documentDate')
         setRows(imported.rows)
         setDatasetType(imported.datasetType ?? savedWorkbook.datasetType ?? 'quotation')
         setSummaryTables(imported.summaryTables ?? null)
         setRawDataRows(imported.sourceRows ?? imported.rows)
         setRawDataColumns(imported.sourceColumns ?? [])
         setSelections(getWorkbookSelections(imported))
+        setDateField('documentDate')
         setDateFrom(importedBounds.min)
         setDateTo(importedBounds.min === importedBounds.max ? '' : importedBounds.max)
         setFileInfo({
@@ -1191,14 +1281,23 @@ function AppShell() {
           size: savedWorkbook.size,
           sheet: savedWorkbook.sheetName,
         })
+        const importSummary = getWorkbookImportSummary(imported)
         setStatus(
           `Saved workbook restored from this browser.${
             hasLegacyParsedCache
               ? ' Replace the workbook once to improve load performance on future visits.'
               : ''
           }${
-            imported.invalidDateRows
-              ? ` ${formatCount(imported.invalidDateRows)} row(s) with invalid dates were excluded.`
+            importSummary.repeatedItemRows
+              ? ` ${formatCount(importSummary.repeatedItemRows)} repeated item row(s) were excluded.`
+              : ''
+          }${
+            importSummary.invalidDateRows
+              ? ` ${formatCount(importSummary.invalidDateRows)} row(s) with invalid dates were excluded.`
+              : ''
+          }${
+            importSummary.unconvertedQuotationCount
+              ? ` ${formatCount(importSummary.unconvertedQuotationCount)} quotation(s) in ${importSummary.unconvertedCurrencies.join(', ')} have no configured INR conversion and are excluded from value totals.`
               : ''
           }`,
         )
@@ -1222,6 +1321,7 @@ function AppShell() {
   }, [
     setDateFrom,
     setDateTo,
+    setDateField,
     setError,
     setFileInfo,
     setIsRestoring,
@@ -1256,7 +1356,7 @@ function AppShell() {
   }, [location.pathname, navigate, rows.length])
 
   const needsQuotationAnalysis = location.pathname === '/dashboard'
-  const bounds = summaryTables?.dateBounds ?? getDateBounds(rows)
+  const bounds = getDateBounds(rows, dateField)
   const outlierRows = useMemo(
     () => needsQuotationAnalysis && outlierFilter === 'iqr'
       ? new Set(summaryTables?.outliers?.iqr ?? [...getOutlierRows(rows)].map((row) => row.document))
@@ -1312,12 +1412,14 @@ function AppShell() {
           if (!filterOptions.length) return true
           return selectedFilterValues[filter.key].has(String(row[filter.rowKey] ?? '').trim())
         })
+        const date = String(row[dateField] ?? '')
         return matchesSelections &&
-          (!dateFrom || row.date >= dateFrom) &&
-          (!effectiveTo || row.date <= effectiveTo)
+          /^\d{4}-\d{2}-\d{2}$/.test(date) &&
+          (!dateFrom || date >= dateFrom) &&
+          (!effectiveTo || date <= effectiveTo)
       },
-    )
-  }, [dateError, dateFrom, dateTo, needsQuotationAnalysis, options, rows, selectedFilterValues])
+    ).map((row) => ({ ...row, date: row[dateField] ?? '' }))
+  }, [dateError, dateField, dateFrom, dateTo, needsQuotationAnalysis, options, rows, selectedFilterValues])
 
   const filteredRows = useMemo(() => {
     if (outlierFilter === 'zero') return selectedRows.filter((row) => row.amount !== 0)
@@ -1333,6 +1435,72 @@ function AppShell() {
     }
     return selectedRows
   }, [modifiedZScoreOutlierRows, outlierFilter, outlierRows, percentileBounds, selectedRows])
+  const periodComparison = useMemo(() => {
+    if (periodComparisonMode === 'none' || dateError) return null
+
+    const selectedStart = dateFrom || bounds.min
+    const selectedEnd = dateTo || dateFrom || bounds.max
+    let comparisonStart = periodComparisonDateFrom
+    let comparisonEnd = periodComparisonDateTo
+
+    if (periodComparisonMode === 'previous') {
+      if (!selectedStart || !selectedEnd) return null
+      const start = Date.parse(`${selectedStart}T00:00:00Z`)
+      const end = Date.parse(`${selectedEnd}T00:00:00Z`)
+      if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return null
+      const durationDays = Math.floor((end - start) / 86_400_000) + 1
+      const priorEnd = new Date(start - 86_400_000)
+      const priorStart = new Date(priorEnd.getTime() - (durationDays - 1) * 86_400_000)
+      comparisonEnd = priorEnd.toISOString().slice(0, 10)
+      comparisonStart = priorStart.toISOString().slice(0, 10)
+    }
+
+    if (!comparisonStart || !comparisonEnd || comparisonEnd < comparisonStart) return null
+
+    const comparisonSelectedRows = rows.filter((row) => {
+      const matchesSelections = FILTERS.every((filter) => {
+        const filterOptions = options[filter.key] ?? []
+        if (!filterOptions.length) return true
+        return selectedFilterValues[filter.key].has(String(row[filter.rowKey] ?? '').trim())
+      })
+      return matchesSelections &&
+        row.date >= comparisonStart &&
+        row.date <= comparisonEnd
+    })
+
+    let comparisonFilteredRows = comparisonSelectedRows
+    if (outlierFilter === 'zero') {
+      comparisonFilteredRows = comparisonSelectedRows.filter((row) => row.amount !== 0)
+    } else if (outlierFilter === 'iqr') {
+      comparisonFilteredRows = comparisonSelectedRows.filter((row) => !outlierRows.has(row.document))
+    } else if (outlierFilter === 'mad') {
+      comparisonFilteredRows = comparisonSelectedRows.filter((row) => !modifiedZScoreOutlierRows.has(row.document))
+    } else if (outlierFilter === 'percentile') {
+      comparisonFilteredRows = comparisonSelectedRows.filter((row) => {
+        const range = percentileBounds.get(row.currency)
+        return !range || (row.amount >= range.lower && row.amount <= range.upper)
+      })
+    }
+
+    return createAnalyticsEngine(filteredRows).comparePeriods(comparisonFilteredRows)
+  }, [
+    bounds.max,
+    bounds.min,
+    dateError,
+    dateFrom,
+    dateTo,
+    filteredRows,
+    modifiedZScoreOutlierRows,
+    options,
+    outlierFilter,
+    outlierRows,
+    percentileBounds,
+    periodComparisonDateFrom,
+    periodComparisonDateTo,
+    periodComparisonMode,
+    rows,
+    selectedFilterValues,
+  ])
   const percentileRangeSummary = useMemo(() => {
     if (outlierFilter !== 'percentile') return ''
     const retainedRanges = new Map()
@@ -1577,20 +1745,23 @@ function AppShell() {
     (dimension) => dimension.key === heatmapDimension,
   ) ? heatmapDimension : availableHeatmapDimensions[0]?.key ?? 'material'
   const materialUsageHeatmap = useMemo(
-    () => groupBy === 'trend'
-      ? buildMaterialUsageHeatmap(filteredRows, rawDataRows, rawDataColumns, activeHeatmapDimension)
-      : null,
-    [activeHeatmapDimension, filteredRows, groupBy, rawDataColumns, rawDataRows],
+    () => buildMaterialUsageHeatmap(filteredRows, rawDataRows, rawDataColumns, activeHeatmapDimension),
+    [activeHeatmapDimension, filteredRows, rawDataColumns, rawDataRows],
   )
   const trendInsights = useMemo(() => {
     if (groupBy !== 'trend') return {
       configShare: 0,
       valueShare: null,
       countDifference: 0,
+      largestCountGap: null,
       config: { count: 0, inr: 0, convertedCount: 0 },
       manual: { count: 0, inr: 0, convertedCount: 0 },
     }
-    return createAnalyticsEngine(filteredRows).trendInsights(trendRows)
+    const trendInsight = createAnalyticsEngine(filteredRows).trendInsights(trendRows)
+    return {
+      ...trendInsight,
+      largestCountGap: getLargestTrendCountGap(trendRows),
+    }
   }, [filteredRows, groupBy, trendRows])
   const trendIntervalLabel = TREND_INTERVALS.find((item) => item.key === activeTrendInterval)?.label ?? 'Weekly'
   const countTotal = chartEntries.reduce((sum, entry) => sum + entry.count, 0)
@@ -1623,6 +1794,7 @@ function AppShell() {
     setIsReading(true)
     try {
       const imported = await readWorkbookInWorker(file)
+      const importSummary = getWorkbookImportSummary(imported)
       try {
         await saveWorkbook(file, imported.sheetName, imported.datasetType)
       } catch (caught) {
@@ -1640,7 +1812,7 @@ function AppShell() {
         )
       }
 
-      const importedBounds = imported.summaryTables?.dateBounds ?? getDateBounds(imported.rows)
+      const importedBounds = getDateBounds(imported.rows, 'documentDate')
       setRows(imported.rows)
       setDatasetType(imported.datasetType ?? 'quotation')
       setSummaryTables(imported.summaryTables ?? null)
@@ -1648,6 +1820,7 @@ function AppShell() {
       setRawDataColumns(imported.sourceColumns ?? [])
       setSelections(getWorkbookSelections(imported))
       setTrendUsageSelection(['CONFIGURATOR', 'MANUAL'])
+      setDateField('documentDate')
       setDateFrom(importedBounds.min)
       setDateTo(importedBounds.min === importedBounds.max ? '' : importedBounds.max)
       setFileInfo({
@@ -1658,13 +1831,17 @@ function AppShell() {
       setOutlierFilter('all')
       setQuery('')
       setStatus(
-        `${formatCount(imported.rows.length)} quotation(s) loaded and saved in this browser${
-          imported.repeatedItemRows
-            ? ` · ${formatCount(imported.repeatedItemRows)} repeated item row(s) excluded`
+        `${formatCount(importSummary.quotationCount)} quotation(s) loaded and saved in this browser${
+          importSummary.repeatedItemRows
+            ? ` · ${formatCount(importSummary.repeatedItemRows)} repeated item row(s) excluded`
             : ''
         }${
-          imported.invalidDateRows
-            ? ` · ${formatCount(imported.invalidDateRows)} row(s) with invalid dates excluded`
+          importSummary.invalidDateRows
+            ? ` · ${formatCount(importSummary.invalidDateRows)} row(s) with invalid dates excluded`
+            : ''
+        }${
+          importSummary.unconvertedQuotationCount
+            ? ` · ${formatCount(importSummary.unconvertedQuotationCount)} quotation(s) in ${importSummary.unconvertedCurrencies.join(', ')} have no configured INR conversion`
             : ''
         }. Previous workbook replaced.`,
       )
@@ -1680,11 +1857,21 @@ function AppShell() {
 
   function resetFilters() {
     setSelections(getWorkbookSelections({ datasetType, rows, summaryTables }))
-    setDateFrom(bounds.min)
-    setDateTo(bounds.max === bounds.min ? '' : bounds.max)
+    const defaultDateBounds = getDateBounds(rows, 'documentDate')
+    setDateField('documentDate')
+    setDateFrom(defaultDateBounds.min)
+    setDateTo(defaultDateBounds.max === defaultDateBounds.min ? '' : defaultDateBounds.max)
     setQuery('')
     setOutlierFilter('all')
     setTrendUsageSelection(['CONFIGURATOR', 'MANUAL'])
+  }
+
+  function changeDateField(nextDateField) {
+    if (nextDateField === dateField) return
+    const nextBounds = getDateBounds(rows, nextDateField)
+    setDateField(nextDateField)
+    setDateFrom(nextBounds.min)
+    setDateTo(nextBounds.min === nextBounds.max ? '' : nextBounds.max)
   }
 
   const reportTables = useMemo(() => {
@@ -1822,6 +2009,9 @@ function AppShell() {
     setQuery('')
     setOutlierFilter('all')
     setPercentileTail(5)
+    setPeriodComparisonMode('none')
+    setPeriodComparisonDateFrom('')
+    setPeriodComparisonDateTo('')
     setFileInfo(null)
     setStatus('Local workbook data cleared from this browser.')
     setError('')
@@ -1997,7 +2187,7 @@ function AppShell() {
                   Quotation trend analysis
                 </h1>
                 <p className="page-subtitle">
-                  {dateFrom
+                  {dateField === 'documentDate' ? 'Document date' : 'Created on'} · {dateFrom
                     ? dateTo
                       ? `${formatDateLabel(dateFrom)} — ${formatDateLabel(dateTo)}`
                       : `${formatDateLabel(dateFrom)} · single day`
@@ -2006,6 +2196,9 @@ function AppShell() {
                 </p>
                 <div className="print-filter-summary">
                   <strong>Applied filters:</strong>
+                  <span>
+                    Date field: {dateField === 'documentDate' ? 'Document date' : 'Created on'}
+                  </span>
                   <span>
                     Date range: {dateFrom
                       ? `${formatDateLabel(dateFrom)}${dateTo ? ` — ${formatDateLabel(dateTo)}` : ' (single day)'}`
@@ -2083,6 +2276,9 @@ function AppShell() {
                           `Config share of quotations: ${trendInsights.configShare.toFixed(1)}% (${formatCount(trendInsights.config.count)} Config and ${formatCount(trendInsights.manual.count)} Manual).`,
                           `Config share of converted INR value: ${trendInsights.valueShare == null ? 'unavailable' : `${trendInsights.valueShare.toFixed(1)}%`}.`,
                           `Volume difference: ${trendInsights.countDifference > 0 ? '+' : ''}${formatCount(trendInsights.countDifference)} Config minus Manual.`,
+                          ...(trendInsights.largestCountGap ? [
+                            `Largest ${trendIntervalLabel.toLowerCase()} volume gap: ${trendInsights.largestCountGap.difference > 0 ? 'Config' : 'Manual'} led by ${formatCount(Math.abs(trendInsights.largestCountGap.difference))} in ${trendInsights.largestCountGap.label}.`,
+                          ] : []),
                         ],
                       } : null,
                       insights: groupBy === 'trend'
@@ -2102,7 +2298,7 @@ function AppShell() {
                       heatmap: materialUsageHeatmap,
                       snapshot: {
                         type: 'quotations',
-                        rows,
+                        rows: rows.map((row) => ({ ...row, date: row[dateField] ?? '' })),
                         selections,
                         filterFields: Object.fromEntries([
                           ...FILTERS.map((filter) => [filter.key, filter.rowKey]),
@@ -2181,7 +2377,9 @@ function AppShell() {
                   }
                   options={options[filter.key]}
                   selected={selections[filter.key] ?? options[filter.key]}
-                  formatOption={(value) => getMasterFilterLabel(filter.masterField, value)}
+                  formatOption={(value) => filter.rowKey === 'sourceCode'
+                    ? getSourceCodeLabel(value)
+                    : getMasterFilterLabel(filter.masterField, value)}
                 />
               ))}
               <label className="outlier-filter">
@@ -2244,6 +2442,21 @@ function AppShell() {
                 hidden={!filtersExpanded}
                 id="dashboard-filter-controls"
               >
+                <div className="date-source-toggle">
+                  <span className="date-source-label">Filter charts by</span>
+                  <span className={dateField === 'documentDate' ? 'is-active' : ''}>Document date</span>
+                  <button
+                    aria-checked={dateField === 'createdOn'}
+                    aria-label={`Use ${dateField === 'documentDate' ? 'created on' : 'document'} date for filtering and charts`}
+                    className="date-source-switch"
+                    onClick={() => changeDateField(dateField === 'documentDate' ? 'createdOn' : 'documentDate')}
+                    role="switch"
+                    type="button"
+                  >
+                    <span />
+                  </button>
+                  <span className={dateField === 'createdOn' ? 'is-active' : ''}>Created on</span>
+                </div>
                 <DateFilterInput
                   label="From"
                   max={bounds.max}
@@ -2258,6 +2471,36 @@ function AppShell() {
                   onChange={setDateTo}
                   value={dateTo}
                 />
+                <label className="outlier-filter">
+                  <span>Compare period</span>
+                  <select
+                    aria-label="Period comparison"
+                    onChange={(event) => setPeriodComparisonMode(event.target.value)}
+                    value={periodComparisonMode}
+                  >
+                    <option value="none">No comparison</option>
+                    <option value="previous">Previous equivalent period</option>
+                    <option value="custom">Custom period</option>
+                  </select>
+                </label>
+                {periodComparisonMode === 'custom' && (
+                  <>
+                    <DateFilterInput
+                      label="Compare from"
+                      max={bounds.max}
+                      min={bounds.min}
+                      onChange={setPeriodComparisonDateFrom}
+                      value={periodComparisonDateFrom}
+                    />
+                    <DateFilterInput
+                      label="Compare to"
+                      max={bounds.max}
+                      min={bounds.min}
+                      onChange={setPeriodComparisonDateTo}
+                      value={periodComparisonDateTo}
+                    />
+                  </>
+                )}
                 {FILTERS.filter((filter) => options[filter.key]?.length).map((filter) => (
                   <MultiSelect
                     key={filter.key}
@@ -2268,9 +2511,11 @@ function AppShell() {
                     options={options[filter.key]}
                     selected={selections[filter.key] ?? options[filter.key]}
                     formatOption={
-                      filter.masterField
-                        ? (value) => getMasterFilterLabel(filter.masterField, value)
-                        : undefined
+                      filter.rowKey === 'sourceCode'
+                        ? getSourceCodeLabel
+                        : filter.masterField
+                          ? (value) => getMasterFilterLabel(filter.masterField, value)
+                          : undefined
                     }
                   />
                 ))}
@@ -2383,6 +2628,27 @@ function AppShell() {
                 <div className="kpi-accent accent-violet" />
               </article>
             </section>
+            {periodComparison && (
+              <section aria-label="Period comparison" className="trend-insights-grid period-comparison-grid">
+                {[
+                  ['Documents', periodComparison.selected.documentCount, periodComparison.changes.documentCount, (value) => formatCount(value)],
+                  ['Converted documents', periodComparison.selected.convertedDocumentCount, periodComparison.changes.convertedDocumentCount, (value) => formatCount(value)],
+                  ['Total converted value', periodComparison.selected.value, periodComparison.changes.value, (value) => formatMoney(value, 'INR')],
+                  ['Average document value', periodComparison.selected.averageDocumentValue, periodComparison.changes.averageDocumentValue, (value) => value == null ? '—' : formatMoney(value, 'INR')],
+                  ['Sales organizations', periodComparison.selected.organizations, periodComparison.changes.organizations, (value) => formatCount(value)],
+                ].map(([label, value, change, formatValue]) => (
+                  <article className="panel trend-insight-card" key={label}>
+                    <span>{label}</span>
+                    <strong>{formatValue(value)}</strong>
+                    <small>
+                      {change == null
+                        ? 'No comparable baseline'
+                        : `${change >= 0 ? '+' : ''}${change.toFixed(1)}% vs comparison period`}
+                    </small>
+                  </article>
+                ))}
+              </section>
+            )}
 
             {groupBy === 'trend' ? (
               <>
@@ -2582,6 +2848,9 @@ function AppShell() {
                   `Config represents ${trendInsights.configShare.toFixed(1)}% of filtered quotations (${formatCount(trendInsights.config.count)} Config and ${formatCount(trendInsights.manual.count)} Manual).`,
                   `Config minus Manual volume: ${trendInsights.countDifference > 0 ? '+' : ''}${formatCount(trendInsights.countDifference)} quotations.`,
                   `Config share of converted value: ${trendInsights.valueShare == null ? 'unavailable' : `${trendInsights.valueShare.toFixed(1)}%`}.`,
+                  ...(trendInsights.largestCountGap ? [
+                    `Largest ${trendIntervalLabel.toLowerCase()} volume gap: ${trendInsights.largestCountGap.difference > 0 ? 'Config' : 'Manual'} led by ${formatCount(Math.abs(trendInsights.largestCountGap.difference))} in ${trendInsights.largestCountGap.label}.`,
+                  ] : []),
                 ]
                 : [
                   `${formatCount(kpis.quotations)} unique quotations match the active filters for ${CHART_GROUPS.find((group) => group.key === groupBy)?.label.toLowerCase() ?? 'this report'}.`,

@@ -3,6 +3,7 @@ import test from 'node:test'
 import {
   buildQuotationSummaryTables,
   formatDateFilterValue,
+  getDateBounds,
   getDateSpanDays,
   parseDateFilterValue,
 } from './reportData.js'
@@ -28,6 +29,23 @@ test('date span finds bounds in one pass and ignores invalid date shapes', () =>
     { date: 'not-a-date' },
   ]), 4)
   assert.equal(getDateSpanDays([{ date: 'not-a-date' }]), 0)
+})
+
+test('date bounds can be calculated from the selected date field', () => {
+  const rows = [
+    { documentDate: '2024-02-29', createdOn: '2024-03-01' },
+    { documentDate: '2024-02-01', createdOn: '2024-03-12' },
+    { documentDate: '', createdOn: '2024-03-05' },
+  ]
+
+  assert.deepEqual(getDateBounds(rows, 'documentDate'), {
+    min: '2024-02-01',
+    max: '2024-02-29',
+  })
+  assert.deepEqual(getDateBounds(rows, 'createdOn'), {
+    min: '2024-03-01',
+    max: '2024-03-12',
+  })
 })
 
 test('quotation summaries precompute the dashboard filter values', () => {

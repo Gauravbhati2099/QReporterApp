@@ -1,8 +1,8 @@
-export function getDateBounds(rows) {
+export function getDateBounds(rows, dateField = 'date') {
   let min = ''
   let max = ''
   for (const row of rows) {
-    const date = row.date
+    const date = String(row[dateField] ?? '')
     if (!date) continue
     if (!min || date < min) min = date
     if (!max || date > max) max = date
@@ -115,6 +115,8 @@ export function buildQuotationSummaryTables(rows) {
     ['usageType', 'usageType', true],
     ['region', 'region', true],
     ['productGroup', 'productGroup', true],
+    ['empCodes', 'empCode', true],
+    ['sourceCodes', 'sourceCode', false],
   ]
   const optionSets = new Map(optionFields.map(([key]) => [key, new Set()]))
   for (const row of rows) {
