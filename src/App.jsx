@@ -676,6 +676,167 @@ const MaterialUsageHeatmap = memo(function MaterialUsageHeatmap({ data, dimensio
   )
 })
 
+function ParetoDashboard({ analysis, dimensions, dimensionKey, onDimensionChange }) {
+  const entries = analysis.entries.slice(0, 10)
+  const width = 820
+  const height = 340
+  const inset = { top: 26, right: 62, bottom: 74, left: 94 }
+  const plotWidth = width - inset.left - inset.right
+  const plotHeight = height - inset.top - inset.bottom
+  const maximumValue = Math.max(0, ...entries.map((entry) => entry.totalValue))
+  const axisMaximum = maximumValue || 1
+  const groupWidth = entries.length ? plotWidth / entries.length : plotWidth
+  const barWidth = Math.min(19, groupWidth * 0.24)
+  const yForValue = (value) => inset.top + plotHeight - value / axisMaximum * plotHeight
+  const yForShare = (share) => inset.top + plotHeight - share / 100 * plotHeight
+
+  return (
+    <section aria-label="Config and Manual Pareto analysis" className="panel pareto-panel">
+      <div className="pareto-heading">
+        <div>
+          <h2>{analysis.dimensionLabel} Pareto analysis</h2>
+          <p>Positive converted INR value by group, with Config and Manual contributions shown separately.</p>
+        </div>
+        <div className="pareto-tools">
+          <label>
+            <span>Analyze by</span>
+            <select
+              aria-label="Pareto analysis dimension"
+              onChange={(event) => onDimensionChange(event.target.value)}
+              value={dimensionKey}
+            >
+              {dimensions.map((dimension) => (
+                <option key={dimension.key} value={dimension.key}>{dimension.label}</option>
+              ))}
+            </select>
+          </label>
+          <span className="result-pill">{formatCount(analysis.entityCount)} groups</span>
+        </div>
+      </div>
+      {analysis.available === false ? (
+        <div className="chart-empty">{analysis.unavailableReason}</div>
+      ) : entries.length ? (
+        <>
+          <div className="pareto-summary">
+            <article><span>Top 5 share</span><strong>{analysis.top5Share.toFixed(1)}%</strong></article>
+            <article><span>Top 10 share</span><strong>{analysis.top10Share.toFixed(1)}%</strong></article>
+            <article>
+              <span>Entities for 80%</span>
+              <strong>{analysis.contributorsTo80 ? formatCount(analysis.contributorsTo80) : '—'}</strong>
+            </article>
+          </div>
+          <div className="pareto-chart-scroll">
+            <svg
+              aria-label={`Pareto chart for ${analysis.dimensionLabel}, Config and Manual value with cumulative share`}
+              className="pareto-chart"
+              role="img"
+              viewBox={`0 0 ${width} ${height}`}
+            >
+              {Array.from({ length: 5 }, (_, index) => {
+                const share = 100 - index * 25
+                const y = inset.top + plotHeight * index / 4
+                const value = axisMaximum * share / 100
+                return (
+                  <g key={share}>
+                    <line className="pareto-grid-line" x1={inset.left} x2={width - inset.right} y1={y} y2={y} />
+                    <text className="pareto-axis-label" textAnchor="end" x={inset.left - 9} y={y + 4}>{formatMoney(value, 'INR')}</text>
+                    <text className="pareto-axis-label" textAnchor="start" x={width - inset.right + 8} y={y + 4}>{share}%</text>
+                  </g>
+                )
+              })}
+              {entries.map((entry, index) => {
+                const centerX = inset.left + groupWidth * (index + 0.5)
+                const configX = centerX - barWidth - 1
+                const manualX = centerX + 1
+                const configY = yForValue(entry.CONFIGURATOR.value)
+                const manualY = yForValue(entry.MANUAL.value)
+                const configHeight = inset.top + plotHeight - configY
+                const manualHeight = inset.top + plotHeight - manualY
+                const axisLabel = entry.label.length > 15 ? `${entry.label.slice(0, 14)}…` : entry.label
+                return (
+                  <g key={entry.key}>
+                    <rect className="pareto-config-bar" height={configHeight} width={barWidth} x={configX} y={configY}>
+                      <title>{`${entry.label} · Config: ${formatMoney(entry.CONFIGURATOR.value, 'INR')}`}</title>
+                    </rect>
+                    <rect className="pareto-manual-bar" height={manualHeight} width={barWidth} x={manualX} y={manualY}>
+                      <title>{`${entry.label} · Manual: ${formatMoney(entry.MANUAL.value, 'INR')}`}</title>
+                    </rect>
+                    <text className="pareto-axis-label" textAnchor="middle" x={centerX} y={height - inset.bottom + 20}>
+                      <title>{entry.label}</title>
+                      {axisLabel}
+                    </text>
+                  </g>
+                )
+              })}
+              {entries.length > 1 && (
+                <path
+                  className="pareto-cumulative-line"
+                  d={entries.map((entry, index) => {
+                    const x = inset.left + groupWidth * (index + 0.5)
+                    const y = yForShare(entry.cumulativeShare)
+                    return `${index ? 'L' : 'M'} ${x.toFixed(1)} ${y.toFixed(1)}`
+                  }).join(' ')}
+                />
+              )}
+              {entries.map((entry, index) => {
+                const x = inset.left + groupWidth * (index + 0.5)
+                const y = yForShare(entry.cumulativeShare)
+                return <circle className="pareto-cumulative-point" cx={x} cy={y} key={`share-${entry.key}`} r="3.5"><title>{`${entry.label} · cumulative ${entry.cumulativeShare.toFixed(1)}%`}</title></circle>
+              })}
+            </svg>
+          </div>
+          <div aria-label="Pareto chart legend" className="pareto-legend">
+            <span><i className="pareto-config-key" />Config value</span>
+            <span><i className="pareto-manual-key" />Manual value</span>
+            <span><i className="pareto-cumulative-key" />Cumulative share</span>
+          </div>
+          <div className="pareto-table-scroll">
+            <table className="pareto-table">
+              <thead>
+                <tr>
+                  <th scope="col">Rank</th>
+                  <th scope="col">{analysis.dimensionLabel}</th>
+                  <th className="align-right" scope="col">Documents</th>
+                  <th className="align-right" scope="col">Config (INR)</th>
+                  <th className="align-right" scope="col">Manual (INR)</th>
+                  <th className="align-right" scope="col">Total (INR)</th>
+                  <th className="align-right" scope="col">Share</th>
+                  <th className="align-right" scope="col">Cumulative</th>
+                </tr>
+              </thead>
+              <tbody>
+                {entries.map((entry, index) => (
+                  <tr key={entry.key}>
+                    <td>{index + 1}</td>
+                    <th scope="row">
+                      <span className="pareto-entity-name">{entry.label}</span>
+                      <span aria-hidden="true" className="pareto-share-track">
+                        <span style={{ width: `${Math.min(100, entry.share)}%` }} />
+                      </span>
+                    </th>
+                    <td className="align-right">{formatCount(entry.documentCount)}</td>
+                    <td className="align-right">{formatMoney(entry.CONFIGURATOR.value, 'INR')}</td>
+                    <td className="align-right">{formatMoney(entry.MANUAL.value, 'INR')}</td>
+                    <td className="align-right">{formatMoney(entry.totalValue, 'INR')}</td>
+                    <td className="align-right">{entry.share.toFixed(1)}%</td>
+                    <td className="align-right">{entry.cumulativeShare.toFixed(1)}%</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      ) : (
+        <div className="chart-empty">No positive converted INR value is available for this dimension and selection.</div>
+      )}
+      <div className="table-footer">
+        Pareto shares use positive converted INR values only. Zero, negative, and unconverted values are excluded.
+        {dimensionKey === 'material' && ' Material value uses item-level net value; other dimensions use document header value.'}
+      </div>
+    </section>
+  )
+}
+
 function Icon({ name, size = 18 }) {
   const paths = {
     chart: <><rect x="3" y="12" width="4" height="9" rx="1" /><rect x="10" y="7" width="4" height="14" rx="1" /><rect x="17" y="3" width="4" height="18" rx="1" /></>,
@@ -1170,6 +1331,9 @@ function AppShell() {
   const inputRef = useRef(null)
   const navigate = useNavigate()
   const location = useLocation()
+  const activeChartPage = location.pathname.split('/')[2] || ''
+  const validChartPages = ['trend', 'pareto', 'heatmap']
+  const isValidChartPage = validChartPages.includes(activeChartPage)
   const [isPrintPreviewOpen, setIsPrintPreviewOpen] = useState(false)
   const [showBackToTop, setShowBackToTop] = useState(false)
   const [filtersExpanded, setFiltersExpanded] = useState(false)
@@ -1185,10 +1349,8 @@ function AppShell() {
   const [trendTableSearch, setTrendTableSearch] = useState('')
   const [visibleTrendCount, setVisibleTrendCount] = useState(100)
   const [heatmapDimension, setHeatmapDimension] = useState('productGroup')
+  const [paretoDimension, setParetoDimension] = useState('customer')
   const [visibleComparisonCount, setVisibleComparisonCount] = useState(50)
-  const [periodComparisonMode, setPeriodComparisonMode] = useState('none')
-  const [periodComparisonDateFrom, setPeriodComparisonDateFrom] = useState('')
-  const [periodComparisonDateTo, setPeriodComparisonDateTo] = useState('')
   const isRestoring = useAppStore((state) => state.isRestoring)
   const rows = useAppStore((state) => state.rows)
   const datasetType = useAppStore((state) => state.datasetType)
@@ -1351,11 +1513,11 @@ function AppShell() {
 
   useEffect(() => {
     if (rows.length > 0 && location.pathname === '/') {
-      navigate('/dashboard', { replace: true })
+      navigate('/dashboard/trend', { replace: true })
     }
   }, [location.pathname, navigate, rows.length])
 
-  const needsQuotationAnalysis = location.pathname === '/dashboard'
+  const needsQuotationAnalysis = location.pathname.startsWith('/dashboard')
   const bounds = getDateBounds(rows, dateField)
   const outlierRows = useMemo(
     () => needsQuotationAnalysis && outlierFilter === 'iqr'
@@ -1435,72 +1597,6 @@ function AppShell() {
     }
     return selectedRows
   }, [modifiedZScoreOutlierRows, outlierFilter, outlierRows, percentileBounds, selectedRows])
-  const periodComparison = useMemo(() => {
-    if (periodComparisonMode === 'none' || dateError) return null
-
-    const selectedStart = dateFrom || bounds.min
-    const selectedEnd = dateTo || dateFrom || bounds.max
-    let comparisonStart = periodComparisonDateFrom
-    let comparisonEnd = periodComparisonDateTo
-
-    if (periodComparisonMode === 'previous') {
-      if (!selectedStart || !selectedEnd) return null
-      const start = Date.parse(`${selectedStart}T00:00:00Z`)
-      const end = Date.parse(`${selectedEnd}T00:00:00Z`)
-      if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return null
-      const durationDays = Math.floor((end - start) / 86_400_000) + 1
-      const priorEnd = new Date(start - 86_400_000)
-      const priorStart = new Date(priorEnd.getTime() - (durationDays - 1) * 86_400_000)
-      comparisonEnd = priorEnd.toISOString().slice(0, 10)
-      comparisonStart = priorStart.toISOString().slice(0, 10)
-    }
-
-    if (!comparisonStart || !comparisonEnd || comparisonEnd < comparisonStart) return null
-
-    const comparisonSelectedRows = rows.filter((row) => {
-      const matchesSelections = FILTERS.every((filter) => {
-        const filterOptions = options[filter.key] ?? []
-        if (!filterOptions.length) return true
-        return selectedFilterValues[filter.key].has(String(row[filter.rowKey] ?? '').trim())
-      })
-      return matchesSelections &&
-        row.date >= comparisonStart &&
-        row.date <= comparisonEnd
-    })
-
-    let comparisonFilteredRows = comparisonSelectedRows
-    if (outlierFilter === 'zero') {
-      comparisonFilteredRows = comparisonSelectedRows.filter((row) => row.amount !== 0)
-    } else if (outlierFilter === 'iqr') {
-      comparisonFilteredRows = comparisonSelectedRows.filter((row) => !outlierRows.has(row.document))
-    } else if (outlierFilter === 'mad') {
-      comparisonFilteredRows = comparisonSelectedRows.filter((row) => !modifiedZScoreOutlierRows.has(row.document))
-    } else if (outlierFilter === 'percentile') {
-      comparisonFilteredRows = comparisonSelectedRows.filter((row) => {
-        const range = percentileBounds.get(row.currency)
-        return !range || (row.amount >= range.lower && row.amount <= range.upper)
-      })
-    }
-
-    return createAnalyticsEngine(filteredRows).comparePeriods(comparisonFilteredRows)
-  }, [
-    bounds.max,
-    bounds.min,
-    dateError,
-    dateFrom,
-    dateTo,
-    filteredRows,
-    modifiedZScoreOutlierRows,
-    options,
-    outlierFilter,
-    outlierRows,
-    percentileBounds,
-    periodComparisonDateFrom,
-    periodComparisonDateTo,
-    periodComparisonMode,
-    rows,
-    selectedFilterValues,
-  ])
   const percentileRangeSummary = useMemo(() => {
     if (outlierFilter !== 'percentile') return ''
     const retainedRanges = new Map()
@@ -1744,9 +1840,31 @@ function AppShell() {
   const activeHeatmapDimension = availableHeatmapDimensions.some(
     (dimension) => dimension.key === heatmapDimension,
   ) ? heatmapDimension : availableHeatmapDimensions[0]?.key ?? 'material'
+  const availableParetoDimensions = useMemo(() => [
+    ...(rows.some((row) => String(row.customerCode ?? row.soldToPartyName ?? '').trim())
+      ? [{ key: 'customer', label: 'Customer' }]
+      : []),
+    ...availableHeatmapDimensions.filter((dimension) =>
+      !['customerCode', 'soldToPartyName'].includes(dimension.key),
+    ),
+  ], [availableHeatmapDimensions, rows])
+  const activeParetoDimension = availableParetoDimensions.some(
+    (dimension) => dimension.key === paretoDimension,
+  ) ? paretoDimension : availableParetoDimensions[0]?.key ?? 'customer'
   const materialUsageHeatmap = useMemo(
     () => buildMaterialUsageHeatmap(filteredRows, rawDataRows, rawDataColumns, activeHeatmapDimension),
     [activeHeatmapDimension, filteredRows, rawDataColumns, rawDataRows],
+  )
+  const paretoAnalysis = useMemo(
+    () => createAnalyticsEngine(filteredRows).pareto(
+      rawDataRows,
+      rawDataColumns,
+      availableParetoDimensions.find((dimension) => dimension.key === activeParetoDimension) ?? {
+        key: activeParetoDimension,
+        label: activeParetoDimension,
+      },
+    ),
+    [activeParetoDimension, availableParetoDimensions, filteredRows, rawDataColumns, rawDataRows],
   )
   const trendInsights = useMemo(() => {
     if (groupBy !== 'trend') return {
@@ -1846,7 +1964,7 @@ function AppShell() {
         }. Previous workbook replaced.`,
       )
       setGroupBy('trend')
-      navigate('/dashboard')
+      navigate('/dashboard/trend')
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : 'The workbook could not be loaded.')
     } finally {
@@ -1925,6 +2043,25 @@ function AppShell() {
       })
     }
 
+    if (paretoAnalysis.entries.length) {
+      tables.push({
+        sheetName: 'Pareto Analysis',
+        title: `${paretoAnalysis.dimensionLabel} Pareto Analysis`,
+        description: `Positive converted INR value by ${paretoAnalysis.dimensionLabel.toLowerCase()}, split by Config and Manual; excludes zero, negative and unconverted values.`,
+        columns: [
+          { label: 'Rank', getValue: (row) => row.rank },
+          { label: paretoAnalysis.dimensionLabel, getValue: (row) => row.label },
+          { label: 'Documents', getValue: (row) => row.documentCount },
+          { label: 'Config (INR)', getValue: (row) => row.CONFIGURATOR.value },
+          { label: 'Manual (INR)', getValue: (row) => row.MANUAL.value },
+          { label: 'Total (INR)', getValue: (row) => row.totalValue },
+          { label: 'Value share (%)', getValue: (row) => row.share },
+          { label: 'Cumulative share (%)', getValue: (row) => row.cumulativeShare },
+        ],
+        rows: paretoAnalysis.entries.map((entry, index) => ({ ...entry, rank: index + 1 })),
+      })
+    }
+
     if (materialUsageHeatmap.hasDimension) {
       tables.push({
         sheetName: 'Usage Heatmap',
@@ -1956,6 +2093,7 @@ function AppShell() {
     kpis,
     matchingTrendRows,
     materialUsageHeatmap,
+    paretoAnalysis,
     trendIntervalLabel,
   ])
 
@@ -2009,9 +2147,6 @@ function AppShell() {
     setQuery('')
     setOutlierFilter('all')
     setPercentileTail(5)
-    setPeriodComparisonMode('none')
-    setPeriodComparisonDateFrom('')
-    setPeriodComparisonDateTo('')
     setFileInfo(null)
     setStatus('Local workbook data cleared from this browser.')
     setError('')
@@ -2173,18 +2308,21 @@ function AppShell() {
               }
             />
             <Route
-              path="/dashboard"
+              path="/dashboard/:chartPage?"
               element={
                 rows.length ? (
+                  location.pathname === '/dashboard' || !isValidChartPage ? (
+                    <Navigate to="/dashboard/trend" replace />
+                  ) : (
                   <>
                     <section className="page-heading">
               <div>
                 <div className="eyebrow">
                   <span className="eyebrow-line" />
-                  Time series
+                  {activeChartPage === 'trend' ? 'Time series' : activeChartPage === 'pareto' ? 'Contribution analysis' : 'Usage heatmap'}
                 </div>
                 <h1>
-                  Quotation trend analysis
+                  {activeChartPage === 'trend' ? 'Quotation trend analysis' : activeChartPage === 'pareto' ? 'Quotation Pareto analysis' : 'Quotation usage heatmap'}
                 </h1>
                 <p className="page-subtitle">
                   {dateField === 'documentDate' ? 'Document date' : 'Created on'} · {dateFrom
@@ -2296,6 +2434,7 @@ function AppShell() {
                         : `${reportSummary.length.toLocaleString('en-IN')} ${CHART_GROUPS.find((group) => group.key === groupBy)?.label.toLowerCase() ?? 'report'} groups · values include converted INR only.`,
                       rows: groupBy === 'trend' ? trendTableRows : reportSummary,
                       heatmap: materialUsageHeatmap,
+                      pareto: { analysis: paretoAnalysis, dimensionKey: activeParetoDimension },
                       snapshot: {
                         type: 'quotations',
                         rows: rows.map((row) => ({ ...row, date: row[dateField] ?? '' })),
@@ -2366,6 +2505,27 @@ function AppShell() {
                 />
               </div>
             </section>
+
+            <nav aria-label="Analytics pages" className="analytics-page-nav">
+              {[
+                { key: 'trend', label: 'Trend' },
+                { key: 'pareto', label: 'Pareto' },
+                { key: 'heatmap', label: 'Heatmap' },
+              ].map((page) => (
+                <button
+                  aria-current={activeChartPage === page.key ? 'page' : undefined}
+                  className={activeChartPage === page.key ? 'is-active' : ''}
+                  key={page.key}
+                  onClick={() => {
+                    if (page.key === 'trend') setGroupBy('trend')
+                    navigate(`/dashboard/${page.key}`)
+                  }}
+                  type="button"
+                >
+                  {page.label}
+                </button>
+              ))}
+            </nav>
 
             <section aria-label="Presentation filters" className="presentation-filters">
               {MASTER_FILTERS.filter((filter) => options[filter.key]?.length).map((filter) => (
@@ -2471,36 +2631,6 @@ function AppShell() {
                   onChange={setDateTo}
                   value={dateTo}
                 />
-                <label className="outlier-filter">
-                  <span>Compare period</span>
-                  <select
-                    aria-label="Period comparison"
-                    onChange={(event) => setPeriodComparisonMode(event.target.value)}
-                    value={periodComparisonMode}
-                  >
-                    <option value="none">No comparison</option>
-                    <option value="previous">Previous equivalent period</option>
-                    <option value="custom">Custom period</option>
-                  </select>
-                </label>
-                {periodComparisonMode === 'custom' && (
-                  <>
-                    <DateFilterInput
-                      label="Compare from"
-                      max={bounds.max}
-                      min={bounds.min}
-                      onChange={setPeriodComparisonDateFrom}
-                      value={periodComparisonDateFrom}
-                    />
-                    <DateFilterInput
-                      label="Compare to"
-                      max={bounds.max}
-                      min={bounds.min}
-                      onChange={setPeriodComparisonDateTo}
-                      value={periodComparisonDateTo}
-                    />
-                  </>
-                )}
                 {FILTERS.filter((filter) => options[filter.key]?.length).map((filter) => (
                   <MultiSelect
                     key={filter.key}
@@ -2628,29 +2758,21 @@ function AppShell() {
                 <div className="kpi-accent accent-violet" />
               </article>
             </section>
-            {periodComparison && (
-              <section aria-label="Period comparison" className="trend-insights-grid period-comparison-grid">
-                {[
-                  ['Documents', periodComparison.selected.documentCount, periodComparison.changes.documentCount, (value) => formatCount(value)],
-                  ['Converted documents', periodComparison.selected.convertedDocumentCount, periodComparison.changes.convertedDocumentCount, (value) => formatCount(value)],
-                  ['Total converted value', periodComparison.selected.value, periodComparison.changes.value, (value) => formatMoney(value, 'INR')],
-                  ['Average document value', periodComparison.selected.averageDocumentValue, periodComparison.changes.averageDocumentValue, (value) => value == null ? '—' : formatMoney(value, 'INR')],
-                  ['Sales organizations', periodComparison.selected.organizations, periodComparison.changes.organizations, (value) => formatCount(value)],
-                ].map(([label, value, change, formatValue]) => (
-                  <article className="panel trend-insight-card" key={label}>
-                    <span>{label}</span>
-                    <strong>{formatValue(value)}</strong>
-                    <small>
-                      {change == null
-                        ? 'No comparable baseline'
-                        : `${change >= 0 ? '+' : ''}${change.toFixed(1)}% vs comparison period`}
-                    </small>
-                  </article>
-                ))}
-              </section>
-            )}
-
-            {groupBy === 'trend' ? (
+            {activeChartPage === 'pareto' && <section aria-label="Pareto analysis" className="pareto-grid">
+              <ParetoDashboard
+                analysis={paretoAnalysis}
+                dimensionKey={activeParetoDimension}
+                dimensions={availableParetoDimensions}
+                onDimensionChange={setParetoDimension}
+              />
+            </section>}
+            {activeChartPage === 'heatmap' && <MaterialUsageHeatmap
+              data={materialUsageHeatmap}
+              dimensionKey={activeHeatmapDimension}
+              dimensions={availableHeatmapDimensions}
+              onDimensionChange={setHeatmapDimension}
+            />}
+            {activeChartPage === 'trend' && (groupBy === 'trend' ? (
               <>
                 <section aria-label="Quotation trends" className="charts-section trend-section">
                   <div className="section-heading">
@@ -2686,12 +2808,6 @@ function AppShell() {
                     />
                   </div>
                 </section>
-                <MaterialUsageHeatmap
-                  data={materialUsageHeatmap}
-                  dimensionKey={activeHeatmapDimension}
-                  dimensions={availableHeatmapDimensions}
-                  onDimensionChange={setHeatmapDimension}
-                />
                 <section className="trend-insights-grid" aria-label="Config and Manual insights">
                   <article className="panel trend-insight-card"><span>Config share of quotations</span><strong>{trendInsights.configShare.toFixed(1)}%</strong><small>{formatCount(trendInsights.config.count)} Config · {formatCount(trendInsights.manual.count)} Manual</small></article>
                   <article className="panel trend-insight-card"><span>Config share of converted value</span><strong>{trendInsights.valueShare == null ? '—' : `${trendInsights.valueShare.toFixed(1)}%`}</strong><small>{trendInsights.config.convertedCount ? formatMoney(trendInsights.config.inr, 'INR') : 'No Config conversions'} · {trendInsights.manual.convertedCount ? formatMoney(trendInsights.manual.inr, 'INR') : 'No Manual conversions'}</small></article>
@@ -2793,9 +2909,9 @@ function AppShell() {
                   metric="value"
                 />
               </div>
-            </section>}
+            </section>)}
 
-            {groupBy !== 'trend' && <section className="panel table-panel">
+            {activeChartPage === 'trend' && groupBy !== 'trend' && <section className="panel table-panel">
               <div className="table-heading">
                 <div><h2>Config vs Manual comparison</h2><p>{CHART_GROUPS.find((group) => group.key === groupBy)?.label} · quotation count and header value</p></div>
                 <div className="table-tools">
@@ -2828,7 +2944,7 @@ function AppShell() {
               {visibleComparisonCount < filteredComparisonRows.length && <div className="table-more"><span>Showing {formatCount(visibleComparisonRows.length)} of {formatCount(filteredComparisonRows.length)} groups</span><button className="button button-outline" onClick={() => setVisibleComparisonCount((count) => count + 50)} type="button">Show 50 more</button></div>}
             </section>}
 
-            <ReportInsightsSummary
+            {activeChartPage === 'trend' && <ReportInsightsSummary
               reportTitle="Quotation trend analysis"
               chartRules={groupBy === 'trend'
                 ? [
@@ -2864,14 +2980,15 @@ function AppShell() {
                 { label: 'Total value · INR', definition: 'Sum of net header values converted to INR using configured rates; unconverted currencies are excluded and listed on the KPI.' },
                 { label: 'Sales organizations', definition: 'Distinct sales organizations among the filtered quotations.' },
               ]}
-            />
+            />}
                   </>
+                  )
                 ) : (
                   <Navigate to="/" replace />
                 )
               }
             />
-            <Route path="*" element={<Navigate to={rows.length ? '/dashboard' : '/'} replace />} />
+            <Route path="*" element={<Navigate to={rows.length ? '/dashboard/trend' : '/'} replace />} />
           </Routes>
           </ReportErrorBoundary>
         )}

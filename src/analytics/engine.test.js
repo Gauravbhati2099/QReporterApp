@@ -18,22 +18,6 @@ test('central KPI metrics count normalized documents once and only converted val
   assert.equal(metrics.averageDocumentValue, 100)
 })
 
-test('period comparison reports percentage changes and handles missing baselines', () => {
-  const selected = [
-    { salesOrganization: '100', inr: 120 },
-    { salesOrganization: '200', inr: 80 },
-  ]
-  const comparison = [{ salesOrganization: '100', inr: 100 }]
-
-  const result = createAnalyticsEngine(selected).comparePeriods(comparison)
-
-  assert.equal(result.selected.documentCount, 2)
-  assert.equal(result.selected.value, 200)
-  assert.equal(result.changes.documentCount, 100)
-  assert.equal(result.changes.value, 100)
-  assert.equal(result.changes.organizations, 100)
-})
-
 test('trend insights aggregate Config and Manual usage consistently', () => {
   const engine = createAnalyticsEngine([])
   const result = engine.trendInsights([

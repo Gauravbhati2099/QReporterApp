@@ -1,8 +1,8 @@
 import { calculateCoreMetrics } from './metrics.js'
 import { aggregateByDimension } from './aggregations.js'
 import { aggregateTrend } from './trends.js'
-import { calculatePeriodComparison } from './comparisons.js'
 import { calculateTrendInsights, getDominantGroups } from './insights.js'
+import { calculateDimensionPareto } from './pareto.js'
 
 export function createAnalyticsEngine(rows = []) {
   return {
@@ -13,7 +13,8 @@ export function createAnalyticsEngine(rows = []) {
     aggregateTrend: (bucketForRow) => aggregateTrend(rows, bucketForRow),
     trendInsights: (trendRows) => calculateTrendInsights(trendRows),
     dominantGroups: (entries) => getDominantGroups(entries),
-    comparePeriods: (comparisonRows) => calculatePeriodComparison(rows, comparisonRows),
+    pareto: (sourceRows, sourceColumns, dimension) =>
+      calculateDimensionPareto(rows, sourceRows, sourceColumns, dimension),
   }
 }
 

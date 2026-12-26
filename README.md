@@ -20,6 +20,8 @@ The report is the default page after upload or restore. It includes:
 - Weekly, monthly, quarterly, and yearly time brackets
 - Date, quotation-dimension, Config/Manual, and outlier filters
 - A trend table that can be regrouped by available workbook dimensions
+- Dedicated Trend, Pareto, and Heatmap pages with shared report filters and KPIs
+- Config-versus-Manual Pareto analysis with a selectable customer, material, or available report dimension; shares use positive converted INR values
 - Quotation trend insights, print preview, and CSV, Excel, or HTML export
 
 ## Local development
