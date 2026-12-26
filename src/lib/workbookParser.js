@@ -4,7 +4,7 @@ import {
   isValidCustomDate,
 } from './reportData.js'
 export const CONFIGURATOR_ID = '12MM102101'
-export const PARSED_RESULT_CACHE_VERSION = 1
+export const PARSED_RESULT_CACHE_VERSION = 3
 
 
 export const EXCHANGE_RATES = Object.freeze({
@@ -136,6 +136,8 @@ const CUSTOM_QUOTATION_DETAIL_FIELDS = [
   ['createdOn', ['createdon', 'CREATEDON', 'createdondate', 'Created On Date']],
   ['documentDate', ['documentdate', 'DOCUMENTDATE']],
   ['quotationDate', ['quotationdate', 'QUOTATIONDATE']],
+  ['empCode', ['empcode', 'EMPCODE']],
+  ['sourceCode', ['sourcecode', 'SOURCE CODE']],
   ['customerCode', ['customercode', 'CUSTOMERCODE']],
   ['soldToPartyName', ['customercode', 'CUSTOMERCODE']],
   ['documentCategory', ['documentcategory', 'DOCUMENTCATEGORY']],
@@ -162,6 +164,8 @@ const DATE_DETAIL_FIELD_LIST = [...DATE_DETAIL_FIELDS]
 const AMOUNT_DETAIL_FIELDS = new Set(['netPrice', 'netValueItem', 'orderQuantityItem'])
 const ALL_DETAIL_FIELDS = [...QUOTATION_DETAIL_FIELDS, ...CUSTOM_QUOTATION_DETAIL_FIELDS]
 const CUSTOM_QUOTATION_HEADER_FIELDS = [
+  'empCode',
+  'sourceCode',
   'customerCode',
   'soldToPartyName',
   'documentCategory',
@@ -200,6 +204,11 @@ const normalizeHeader = (value) =>
     .replace(/[^a-z0-9]/g, '')
 
 const asText = (value) => String(value ?? '').trim()
+
+function normalizeSourceCode(value) {
+  const text = asText(value)
+  return text.toUpperCase() === 'SAP PORTAL' ? 'X' : text
+}
 
 function parseAmount(value) {
   if (typeof value === 'number') {
@@ -317,6 +326,9 @@ function parseRows(
       const cell = sheet[`${column}${rowNumber}`]
       return String(cell?.w ?? cell?.v ?? '')
     })
+    if (customQuotation && positions.sourceCode != null) {
+      sourceValues[positions.sourceCode] = normalizeSourceCode(sourceValues[positions.sourceCode])
+    }
 
     if (!document) {
       if (sourceValues.some((cell) => cell.trim() !== '')) {

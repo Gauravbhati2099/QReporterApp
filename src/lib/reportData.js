@@ -115,6 +115,8 @@ export function buildQuotationSummaryTables(rows) {
     ['usageType', 'usageType', true],
     ['region', 'region', true],
     ['productGroup', 'productGroup', true],
+    ['empCodes', 'empCode', true],
+    ['sourceCodes', 'sourceCode', false],
   ]
   const optionSets = new Map(optionFields.map(([key]) => [key, new Set()]))
   for (const row of rows) {

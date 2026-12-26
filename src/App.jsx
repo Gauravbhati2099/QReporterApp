@@ -58,9 +58,13 @@ const MASTER_FILTERS = [
   { key: 'usageType', label: 'Usage type', rowKey: 'usageType', masterField: 'usageType' },
   { key: 'region', label: 'Region', rowKey: 'region' },
   { key: 'productGroup', label: 'Product group', rowKey: 'productGroup' },
+  { key: 'empCodes', label: 'Employee code', rowKey: 'empCode' },
+  { key: 'sourceCodes', label: 'Source code', rowKey: 'sourceCode' },
 ]
 
 const CUSTOM_QUOTATION_HEADER_FIELDS = [
+  'empCode',
+  'sourceCode',
   'customerCode',
   'soldToPartyName',
   'documentCategory',
@@ -103,6 +107,8 @@ const CHART_GROUPS = [
   { key: 'createdBy', label: 'Created by' },
   { key: 'usage', label: 'Usage group' },
   { key: 'currency', label: 'Currency' },
+  { key: 'empCode', label: 'Employee code' },
+  { key: 'sourceCode', label: 'Source code' },
   { key: 'customerCode', label: 'Customer code' },
   { key: 'documentCategory', label: 'Document category' },
   { key: 'usageType', label: 'Usage type' },
@@ -459,7 +465,9 @@ function buildMaterialUsageHeatmap(quotationRows, sourceRows, sourceColumns, dim
     for (const quotation of quotationRows) {
       const rawDescription = String(quotation[dimension.key] ?? '').trim()
       const rawCode = dimension.codeKey ? String(quotation[dimension.codeKey] ?? '').trim() : ''
-      const label = getInquiryMasterLabel(dimension.codeKey ?? dimension.key, rawDescription, rawCode)
+      const label = dimension.key === 'sourceCode'
+        ? getSourceCodeLabel(rawDescription)
+        : getInquiryMasterLabel(dimension.codeKey ?? dimension.key, rawDescription, rawCode)
       const key = rawCode || rawDescription || label
       const group = groups.get(key) ?? {
         key,
@@ -1062,6 +1070,12 @@ function getMasterFilterLabel(masterField, value) {
   if (!value) return 'Unspecified'
   const description = getInquiryMasterDescription(masterField, value)
   return description ? `${description} (${value})` : value
+}
+
+function getSourceCodeLabel(value) {
+  const code = String(value ?? '').trim()
+  if (!code) return 'Unspecified'
+  return code === 'X' ? 'SAP PORTAL (X)' : code
 }
 
 function getWorkbookSelections(imported) {
@@ -2341,7 +2355,9 @@ function AppShell() {
                   }
                   options={options[filter.key]}
                   selected={selections[filter.key] ?? options[filter.key]}
-                  formatOption={(value) => getMasterFilterLabel(filter.masterField, value)}
+                  formatOption={(value) => filter.rowKey === 'sourceCode'
+                    ? getSourceCodeLabel(value)
+                    : getMasterFilterLabel(filter.masterField, value)}
                 />
               ))}
               <label className="outlier-filter">
@@ -2443,9 +2459,11 @@ function AppShell() {
                     options={options[filter.key]}
                     selected={selections[filter.key] ?? options[filter.key]}
                     formatOption={
-                      filter.masterField
-                        ? (value) => getMasterFilterLabel(filter.masterField, value)
-                        : undefined
+                      filter.rowKey === 'sourceCode'
+                        ? getSourceCodeLabel
+                        : filter.masterField
+                          ? (value) => getMasterFilterLabel(filter.masterField, value)
+                          : undefined
                     }
                   />
                 ))}
